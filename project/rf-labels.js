@@ -206,7 +206,8 @@
           score = o.keep
             ? hard * 1e7 + wire * 3 + home * 6 + leader * 0.5     // white cards: stay home, do not cover cables
             : hard * 1e7 +
-              wire * (o.el.hasAttribute("data-destination-label") ? 100000 : 0.2) +
+              // labels keep off cables more than before (user 2026-11-24: label 盡量空曠，不要疊在其他東西上)
+              wire * (o.el.hasAttribute("data-destination-label") ? 100000 : 4) +
               leader * 8 +
               Math.max(0, leader - limit) * 100 +
               home * 0.08;
@@ -216,6 +217,20 @@
       // search around the anchor, or for a card around its own drawing position
       const c = o.keep ? [b[0] + w / 2, b[1] + h / 2] : a;
       if (o.manual) consider(a[0] + o.manual.left, a[1] + o.manual.top, true);
+      // a saved position that now covers another label or a symbol (names changed length, cables renamed) is searched again,
+      // first around where it was saved (user 2026-11-25: 標籤重疊而且遮住了線)
+      const reseat = o.manual && best && best.hard > 0.05;
+      if (reseat) {
+        const m0 = [a[0] + o.manual.left, a[1] + o.manual.top];
+        best = null;
+        for (const r of [0, 6, 12, 22, 36, 55, 80, 110, 150, 200])
+          for (let i = 0; i < (r ? 24 : 1); i++) {
+            const ang = (i * Math.PI) / 12;
+            consider(m0[0] + Math.cos(ang) * r, m0[1] + Math.sin(ang) * r);
+          }
+      }
+      if (o.manual && !reseat) {}
+      else if (reseat && best && !best.hard) {}
       else {
         consider(b[0], b[1]);
         for (const r of o.keep ? [3, 8, 15, 25, 40, 60, 85, 115, 150, 200, 260] : [6, 12, 22, 36, 55, 80, 110, 150, 200, 260])

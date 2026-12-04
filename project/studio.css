@@ -720,3 +720,12 @@ details.grp.settings[open] > summary::before { content: "▾ "; }
 .tpEdit button.danger { border-color: #7a3030; color: #f3b0b0; }
 #rail.tpOff .tp-bands, #rail.tpOff [data-vis="tpNotes"] { opacity: 0.3; pointer-events: none; }
 #rail.tpOff label:has([data-vis="tpNotes"]) { opacity: 0.4; pointer-events: none; }
+
+/* 命名規則 (name-rules.js) */
+#nameRules .nameRule { display: grid; grid-template-columns: 64px 1fr; gap: 2px 6px; align-items: center; margin: 4px 0; }
+#nameRules .nameRule span { font-size: 11px; color: var(--dim); }
+#nameRules .nameRule input { width: 100%; font: 11px var(--mono, monospace); }
+#nameRules .nameRule input.bad { outline: 1px solid #e0353d; }
+#nameRules .nameRule small { grid-column: 2; font-size: 10px; color: var(--dim); overflow-wrap: anywhere; }
+#nameRules .nameRule small b { color: inherit; font-weight: 600; }
+#nameRules .nameRule small em { color: #e0353d; font-style: normal; }

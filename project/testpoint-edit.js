@@ -23,7 +23,7 @@
     const floor = M.meta.floor, nums = [...d.tps, ...(d.stair_readings || [])].map((x) => +(String(x.name || x.tp || "").match(/TP-(?:[A-Z]+-)?(\d+)\s*$/i) || [])[1]).filter(Number.isFinite);
     const n = String((nums.length ? Math.max(...nums) : 0) + 1).padStart(3, "0"), id = `TP-${n}`;
     const mm = [Math.round(((p[0] - 100) / t.canvas_per_mm + t.lo[0]) * 10) / 10, Math.round((t.hi[1] - (p[1] - 100) / t.canvas_per_mm) * 10) / 10];
-    d.tps.push({ tp: d.tps.some((x) => x.tp === id) ? `${id}-${Date.now() % 100000}` : id, name: `PRJ-${floor}-TP-${n}`, mm, bands: {},
+    d.tps.push({ tp: d.tps.some((x) => x.tp === id) ? `${id}-${Date.now() % 100000}` : id, name: window.RFNameRules?.testPointName(M) || `PRJ-${floor}-TP-${n}`, mm, bands: {},
       label_offset_mm: [0, 4000], src: { created: true }, user_edited: true, user_created: true, edited_on: new Date().toISOString().slice(0, 10) });
     VIS.testPoints = 1; const c = document.querySelector('[data-vis="testPoints"]'); if (c) c.checked = true;
     select("tp:" + d.tps[d.tps.length - 1].tp);

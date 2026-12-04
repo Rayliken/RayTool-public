@@ -82,6 +82,8 @@
           ["dev", "DC10", "Directional coupler"],
           ["dev", "POI", "POI"],
           ["src", "", "Source / feed interface"],
+          // port symbols, when their words are off on the drawing (user 2026-12-03: port 字不寫，符號保留)
+          ...(options.portKey ? [["port", "IN", "IN port"], ["port", "THRU", "THRU port"], ["port", "COUPLED", "COUPLED port"], ["port", "OUT", "OUT port"]] : []),
         ];
       s +=
         `<rect x="${lx}" y="${ly}" width="${LEGW - 30}" height="${rows.length * lh + 30}" ` +
@@ -112,12 +114,17 @@
                   ? `M${cx - w / 2},${cy}L${cx - 3},${cy}M${cx + w / 2},${cy - h / 2}L${cx - 3},${cy}L${cx + w / 2},${cy + h / 2}`
                   : `M${cx - 4},${cy + h / 2}L${cx - 4},${cy}L${cx + 5},${cy}`
             }" fill="none" stroke="#111" stroke-width="1"/>`;
+        } else if (kind === "port") {
+          const c = { IN: "#a76300", THRU: "#125aba", COUPLED: "#a41d82", OUT: "#08734e" }[id], px = ix + 11, z = 4;
+          s += id === "IN" ? `<path d="M${px - z},${cy - z}L${px + z},${cy}L${px - z},${cy + z}Z" fill="${c}"/>`
+            : id === "COUPLED" ? `<path d="M${px},${cy - z}L${px + z},${cy}L${px},${cy + z}L${px - z},${cy}Z" fill="${c}"/>`
+            : `<rect x="${px - z}" y="${cy - z}" width="${2 * z}" height="${2 * z}" fill="${c}"/>`;
         } else
           s += `<rect x="${ix + 5}" y="${cy - 5}" width="11" height="11" rx="2" fill="#F0B429" stroke="#8A6410"/>`;
         s += `<text x="${ix + 32}" y="${cy + 3.5}" font-size="9">${esc(txt)}</text>`;
       });
     })();
-    return { svg: s, width: 180, height: 183 };
+    return { svg: s, width: 180, height: 183 + (options.portKey ? 4 * 17 : 0) };
   }
   function render(M) {
     M = C.lineModel(M);

@@ -175,7 +175,7 @@
     <div id="stats"></div>
   </section>
   <details class="grp settings">
-    <summary><b>新編號及樓梯預留設定</b></summary>
+    <summary><b>命名規則、新編號及樓梯預留設定</b></summary>
     <div class="row"><span>樓層</span><input id="pfFloor" value="B1" /></div>
     <div class="row"><span>頻段</span><select id="pfBand"><option>H</option><option>L</option></select></div>
     <div class="row"><span>COX 前綴</span><input id="nameCOX" placeholder="空白或 A" /></div>
@@ -183,6 +183,10 @@
     <div class="row"><span>LCK 前綴</span><input id="nameLCK" value="A" /></div>
     <p class="hint">現有 CAD 編號不變；新元件用此前綴加一個未用的三位數。</p>
     <div class="row"><span>樓梯預留</span><input type="number" id="stairDefault" value="100" min="0" /> m</div>
+    <p class="sub">命名規則</p>
+    <div id="nameRules"></div>
+    <p class="hint">{floor} 樓層 · {band} 頻段 · {n} 流水號，{n:3} 補足 3 位數 · {ant} 天線號（只用於跳線）。空白 = 預設規則（灰字）。只影響之後自動產生的新名稱，現有名稱不變。</p>
+    <div class="btnRow"><button class="btn" id="nameRulesAll" title="把本層的命名規則複製到其他樓層">套用到所有樓層</button><button class="btn" id="nameRulesReset">還原預設</button></div>
   </details>
 </div>
 
@@ -237,7 +241,8 @@
 </tbody></table>
 <label><input type="checkbox" data-line-label="antenna" checked> 天線標籤</label>
 <label><input type="checkbox" data-line-label="device" checked> Coupler / Splitter dB</label>
-<label><input type="checkbox" data-line-label="ports" checked> IN / THRU / COUPLED / OUT</label>
+<label><input type="checkbox" data-line-label="portRoles" checked> IN / THRU / COUPLED / OUT</label>
+<label><input type="checkbox" data-line-label="ports" checked> 去向（To L4M1 …）</label>
 <label><input type="checkbox" data-line-label="source" checked> ORU / Source 標籤</label>
 <label><input type="checkbox" data-line-label="stairs" checked> 樓梯 From / To</label>
 <label><input type="checkbox" data-line-label="legend" checked> 圖例</label>
@@ -262,6 +267,7 @@
 <style>*{box-sizing:border-box}#threeHost{margin:0;background:#101c2a;color:#dfebf5;font:14px system-ui}#threeHost aside{width:330px;height:100vh;overflow:auto;padding:22px;border-right:1px solid #334455}#threeHost h1{font-size:25px}#threeHost p{color:#a6bbcc;line-height:1.6}#threeHost label{display:block;margin:14px 0}#threeHost select,#threeHost button,#threeHost input{background:#21364a;color:white;border:1px solid #4a667e;padding:8px;border-radius:5px;max-width:100%}#threeHost select{width:100%}#threeHost button{cursor:pointer;margin:4px}#threeHost #view{position:absolute;left:330px;right:0;top:0;bottom:0}#threeHost pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px}#threeHost a{color:#83caff}#threeHost .offset input{width:70px} #threeHost{position:fixed;inset:64px 0 0;z-index:35;background:#101c2a}#threeHost[hidden]{display:none}#threeHost aside{height:100%;background:#101c2a}body[data-project-mode="three"] #rail,body[data-project-mode="three"] #stage{visibility:hidden}#workspaceHeader{z-index:70}#projectState{font-size:11px;color:#45745b}#auditPanel{position:fixed;inset:70px 20px 20px;background:white;z-index:100;overflow:auto;padding:20px;box-shadow:0 0 0 100vmax #0008}#auditPanel[hidden]{display:none}#auditPanel table{border-collapse:collapse;width:100%;font-size:12px}#auditPanel td,#auditPanel th{border:1px solid #ccc;padding:6px;max-width:500px;overflow-wrap:anywhere}#selectionEdit input{width:100%}</style><div id="threeHost" hidden><aside><h1>RayTool <span style="color:#83caff">3D</span></h1><p>跨樓層供訊示意 · 拖曳旋轉，滾輪縮放，右鍵平移。點選線段或元件查看資料。</p><label>訊號源<select id="source"></select></label><label>樓層<select id="floor"><option value="">全部樓層</option></select></label><label>頻率<select id="freq"><option>400</option><option>850</option><option selected="">1950</option></select></label><label>樓層展開距離 <input id="spacing" max="35" min="4" type="range" value="12"/></label><label><input checked="" id="planes" type="checkbox"/> PDF 建築底圖</label><label>樓梯井示意寬度 <input id="stairWidth" type="range" min="1" max="8" value="3" step="0.5"/></label><label><input checked="" id="cross" type="checkbox"/> 跨層接口（金色）</label><label><input checked="" id="labels" type="checkbox"/> ORU／單層輸入名稱</label><p>線色：藍 1/2″／紅 1-1/4″／綠 漏纜<br/>元件端口：IN 藍／THRU 綠／COUPLED 橙／OUT 紫<br/>金色機箱：ORU 所在樓層；虛線：模型來源參考，不是新增電纜。15 層按共同建築軸網對位，LG 仍近似；房框差異見 Checks。高度、元件尺寸與梯段形狀為示意；計算長度沿用原 JSON。只連接明確 upstream 接口，樓梯位置參考不會自動接線。</p><button id="reset">重設視角</button><button id="png">匯出 PNG</button><details><summary>調整單層位置／保存視圖</summary><div class="offset"><p>X / 高度 / Z 位移（示意米）</p><input id="dx" type="number" value="0"/><input id="dy" type="number" value="0"/><input id="dz" type="number" value="0"/></div><button id="apply">套用位移</button><button id="save">保存視圖設定</button><input accept=".json" id="viewload" type="file"/></details><label><input type="checkbox" id="references"> 顯示樓梯位置參考（非供訊路徑）</label><p id="status"></p><pre id="details">選擇線段、天線或元件。</pre><section id="selectionEdit"><h3>選取項目編輯</h3><label>名稱<input id="editName"/></label><label id="lengthRow">線段長度（整數米）<input id="editLength" min="0" step="1" type="number"/></label><label id="deviceRow">元件<select id="editDevice"><option>DC6</option><option>DC10</option><option>DC15</option><option>SPL2</option><option>SPL3</option></select></label><div id="portRows"></div><div id="upstreamRows" hidden><h3>跨層輸入接口</h3><label>上游樓層<select id="upFloor"></select></label><label>上游節點<select id="upNode"></select></label><label>元件輸出 port<select id="upExit"></select></label><p>選元件時必須指定輸出；不會自動增加豎向電纜長度。選「未連接」可解除接口。</p></div><button id="applyEdit">套用修改</button><button id="editLayout">在 Layout 編輯接線／位置</button><p id="editMessage"></p></section></aside><main id="view"></main></div><section id="auditPanel" hidden><button id="auditClose">關閉</button><h2>全樓層資料審查</h2><p id="auditSummary"></p><label>樓層 <select id="auditFloor"><option value="">全部</option></select></label><input id="auditSearch" placeholder="搜尋名稱、ID 或問題"><button id="auditExport">匯出核對 JSON</button><p>文件核對基準：2026-11-06。即時接線／預算依目前編輯資料計算；文件比對項在修改後仍需覆核。</p><table><thead><tr><th>樓層</th><th>類別</th><th>項目</th><th>ID</th><th>依據／問題</th><th>操作</th></tr></thead><tbody id="auditRows"></tbody></table></section><script src="rf-excel.js"></script>
 <script src="rf-export.js"></script>
 <script src="rf-editor.js"></script>
+<script src="name-rules.js"></script>
 <script src="rf-tool.js"></script>
 <script src="rf-cross-floor.js"></script>
 <script src="rf-workspace.js"></script>

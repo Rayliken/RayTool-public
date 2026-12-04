@@ -392,10 +392,12 @@
         (e) => e.a === n.id || e.b === n.id,
       ),
       p = n.ports || {},
-      count = (r) => es.filter((e) => p[e.id] === r).length;
+      // a dummy load sits on a port directly, without a cable (n.dummy_loads {slot: {...}}; user 2026-11-24)
+      dl = Object.keys(n.dummy_loads || {}).map((s) => (/^OUT/.test(s) ? "OUT" : s)),
+      count = (r) => es.filter((e) => p[e.id] === r).length + dl.filter((x) => x === r).length;
     if (/^DC(?:\d+|_PENDING)$/.test(n.dev || ""))
       return (
-        es.length === 3 &&
+        es.length + dl.length === 3 &&
         count("IN") === 1 &&
         count("THRU") === 1 &&
         count("COUPLED") === 1
@@ -407,7 +409,7 @@
     } [n.dev];
     return (
       out != null &&
-      es.length === out + 1 &&
+      es.length + dl.length === out + 1 &&
       count("IN") === 1 &&
       count("OUT") === out
     );
@@ -425,7 +427,8 @@
       });
     for (const [e, n] of a.missing) add("ENDPOINT", e, "Missing endpoint " + n);
     for (const c of a.components) {
-      if (!c.sources.length)
+      // a drawing that only shows a cable counted on another floor (every node stair_pass) needs no source
+      if (!c.sources.length && !c.nodes.every((id) => a.nodes[id]?.stair_pass))
         add("NO_SOURCE", c.nodes[0], "This component has no source", c.id);
       if (c.sources.length > 1)
         add(
@@ -552,7 +555,8 @@
         const key = String(obj.label).trim().toUpperCase();
         if (
           names.has(key) &&
-          !(obj.length?.run_id && obj.length.run_id === names.get(key).run)
+          !(obj.length?.run_id && obj.length.run_id === names.get(key).run) &&
+          !obj.cad_duplicate      // the CAD itself prints this name twice: flagged on the drawing (meta.cad_name_problems)
         )
           add("DUPLICATE", obj.id, "Label duplicates " + names.get(key).id);
         else names.set(key, {

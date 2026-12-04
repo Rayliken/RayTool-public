@@ -1476,6 +1476,7 @@ function syncProjectControls() {
   const sd = $("#stairDefault");
   if (sd && document.activeElement !== sd)
     sd.value = M.meta.stair_reserve_m ?? 100;
+  window.RFNameRules?.sync(); // 命名規則 panel (name-rules.js)
 }
 
 function inspectR04() {
@@ -1524,7 +1525,7 @@ function inspectSelection() {
       )
       .join(
         "",
-      )}</select></div>${field("iCad", "CAD m", a.cad_m ?? e.cad_m ?? "")}${field("iLen", "Manual m", a.manual_m ?? e.len ?? "")}<label class="hint"><input id="iStair" type="checkbox" ${a.is_stair || a.mode === "stair_reserve" ? "checked" : ""}> Stair section — reserve once per cable run</label>${field("iReserve", "Reserve m", a.reserve_m ?? M.meta.stair_reserve_m ?? 100)}${field("iStairNo", "樓梯編號", e.stair?.location || "", "text")}${field("iStairFrom", "From", e.stair?.from || "", "text")}${field("iStairTo", "To", e.stair?.to || "", "text")}${field("iReason", "Reason", a.reason || "", "text")}${field("iCadRef", "CAD ref", a.cad_ref || e.cad_ref || e.cad_handle || "", "text")}<p class="hint">Used: <b>${L.value == null ? "MISSING" : L.value.toFixed(2) + " m"}</b> (${h(L.source)})<br>CAD: ${L.cad_m == null ? "not linked" : L.cad_m.toFixed(2) + " m"}<br>Drawn: ${L.geometry_m == null ? "not calibrated" : L.geometry_m.toFixed(2) + " m"}${L.delta_m != null && Math.abs(L.delta_m) > 0.01 ? "<br>CAD difference: " + L.delta_m.toFixed(2) + " m" : ""}</p><label class="hint"><input id="iVerified" type="checkbox" ${e.review_verified ? "checked" : ""}> Route / identity checked</label><label class="hint"><input id="iLengthVerified" type="checkbox" ${a.verified ? "checked" : ""}> Estimated / split length checked</label><button class="btn" id="iAuto">Generate next free ID</button><button class="btn" id="reconnectA">Reconnect start</button><button class="btn" id="reconnectB">Reconnect end</button><button class="btn" id="iDel">Delete cable</button>`;
+      )}</select></div>${field("iCad", "CAD m", a.cad_m ?? e.cad_m ?? "")}${field("iLen", "Manual m", a.manual_m ?? e.len ?? "")}<label class="hint"><input id="iStair" type="checkbox" ${a.is_stair || a.mode === "stair_reserve" ? "checked" : ""}> Stair section — reserve once per cable run</label>${field("iReserve", "Reserve m", a.reserve_m ?? M.meta.stair_reserve_m ?? 100)}${field("iStairNo", "樓梯編號", e.stair?.location || "", "text")}${field("iStairFrom", "From", e.stair?.from || "", "text")}${field("iStairTo", "To", e.stair?.to || "", "text")}<div class="row" title="CAD 核對標記：自動＝按 CAD 名稱核對結果"><span>黃框</span><select id="iCadMark"><option value="">自動${e.no_cad_label || e.cad_duplicate ? "（現在標黃）" : "（現在不標）"}</option><option value="on" ${e.cad_mark === "on" ? "selected" : ""}>標黃</option><option value="off" ${e.cad_mark === "off" ? "selected" : ""}>不標黃</option></select></div><div class="row" title="線的標籤：自動＝CAD 沒有名稱且 5 m 以下（或圖上短於 1.5 m）就隱藏"><span>標籤</span><select id="iLabelShow"><option value="">自動${e.label_hidden ? "（現在隱藏）" : "（現在顯示）"}</option><option value="show" ${e.label_show === "show" ? "selected" : ""}>顯示</option><option value="hide" ${e.label_show === "hide" ? "selected" : ""}>隱藏</option></select></div>${field("iReason", "Reason", a.reason || "", "text")}${field("iCadRef", "CAD ref", a.cad_ref || e.cad_ref || e.cad_handle || "", "text")}<p class="hint">Used: <b>${L.value == null ? "MISSING" : L.value.toFixed(2) + " m"}</b> (${h(L.source)})<br>CAD: ${L.cad_m == null ? "not linked" : L.cad_m.toFixed(2) + " m"}<br>Drawn: ${L.geometry_m == null ? "not calibrated" : L.geometry_m.toFixed(2) + " m"}${L.delta_m != null && Math.abs(L.delta_m) > 0.01 ? "<br>CAD difference: " + L.delta_m.toFixed(2) + " m" : ""}</p><label class="hint"><input id="iVerified" type="checkbox" ${e.review_verified ? "checked" : ""}> Route / identity checked</label><label class="hint"><input id="iLengthVerified" type="checkbox" ${a.verified ? "checked" : ""}> Estimated / split length checked</label><button class="btn" id="iAuto">Generate next free ID</button><button class="btn" id="reconnectA">Reconnect start</button><button class="btn" id="reconnectB">Reconnect end</button><button class="btn" id="iDel">Delete cable</button>`;
     const spec = () => (e.length ??= a);
     const change = (id, fn) =>
       ($(id).onchange = (ev) => {
@@ -1572,6 +1573,10 @@ function inspectSelection() {
       e.stair.to = el.value.trim().toUpperCase() || null;
       e.stair.user_edited = true;
     });
+    // manual yellow mark and label switch (user 2026-11-26: 標黃和取消標黃要一個手動可以修改的方法); kept by
+    // cad-names-apply-20261124.cjs, which never touches cad_mark / label_show
+    change("#iCadMark", (el) => { if (el.value) e.cad_mark = el.value; else delete e.cad_mark; });
+    change("#iLabelShow", (el) => { if (el.value) e.label_show = el.value; else delete e.label_show; });
     simplifyCableInspector(e);
     change("#iReason", (el) => (spec().reason = el.value));
     change("#iCadRef", (el) => (spec().cad_ref = el.value));

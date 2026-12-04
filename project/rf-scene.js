@@ -37,12 +37,14 @@
       const [r1, g1, b1] = H < 60 ? [C2, X, 0] : H < 120 ? [X, C2, 0] : H < 180 ? [0, C2, X] : H < 240 ? [0, X, C2] : H < 300 ? [X, 0, C2] : [C2, 0, X];
       return "#" + [r1, g1, b1].map((v) => Math.round((v + M0) * 255).toString(16).padStart(2, "0")).join("");
     }
-    function label(x, y, lines, key, attrs, color0, size = fs) {
+    // cables whose name is not printed on the CAD drawings (no_cad_label, scripts/integration/cad-label-check.cjs): label in a
+    // dashed, pale yellow box (user 2026-11-23: CAD 圖沒有線段 label 的 label 都特殊標注)
+    function label(x, y, lines, key, attrs, color0, size = fs, noCad = false) {
       if (!on || !lines.length) return "";
       const L = lines.filter(Boolean);
       if (!L.length) return "";
       const tx = x + 10 * k, ty = y - 9 * k, color = deep(color0);
-      return `<g class="rf-label" data-rf-label="true" data-label-key="${esc(key)}" data-anchor="${x},${y}" ${attrs}>${labelBox(tx, ty, L.map((s) => s?.t ?? s), size, color, "start")}<text x="${tx}" y="${ty}" fill="${color}" font-size="${size}" font-weight="700">${L
+      return `<g class="rf-label" data-rf-label="true" data-label-key="${esc(key)}" data-anchor="${x},${y}"${noCad ? ' data-no-cad-label="true"' : ""} ${attrs}>${labelBox(tx, ty, L.map((s) => s?.t ?? s), size, color, "start", noCad)}<text x="${tx}" y="${ty}" fill="${color}" font-size="${size}" font-weight="700">${L
         .map(
           (s, i) =>
             `<tspan x="${tx}" dy="${i ? size * 1.2 : 0}"${s?.c ? ` fill="${deep(s.c)}"` : ""}>${esc(s?.t ?? s)}</tspan>`,
@@ -50,10 +52,20 @@
         .join("")}</text></g>`;
     }
     // the box behind a label: text starting (or centred, anchor "middle") at tx, first baseline at ty
-    function labelBox(tx, ty, texts, size, color, anchor) {
+    function labelBox(tx, ty, texts, size, color, anchor, noCad = false) {
       const pad = size * 0.32, w = Math.max(...texts.map((t) => tw(t, size) * 1.08)) + 2 * pad,   // bold is ~8% wider
         h = size * (1.2 * (texts.length - 1) + 1.15) + 2 * pad, x0 = anchor === "middle" ? tx - w / 2 : tx - pad;
-      return `<rect x="${x0}" y="${ty - size * 0.88 - pad}" width="${w}" height="${h}" rx="${size * 0.18}" fill="white" fill-opacity="${LABEL_BG}" stroke="${color}" stroke-width="${0.6 * k}"/>`;
+      return `<rect x="${x0}" y="${ty - size * 0.88 - pad}" width="${w}" height="${h}" rx="${size * 0.18}" fill="${noCad === "dup" ? "#ffe4e6" : noCad ? "#fff1a8" : "white"}" fill-opacity="${noCad ? 0.9 : OTHER_BG}" stroke="${noCad === "dup" ? "#e11d48" : color}" stroke-width="${(noCad === "dup" ? 1.2 : noCad ? 0.9 : 0.6) * k}"${noCad ? ` stroke-dasharray="${2.2 * k} ${1.4 * k}"` : ""}/>`;
+    }
+    function onLine(p, ps) {
+      let best = ps[0], bd = Infinity;
+      for (let i = 1; i < ps.length; i++) {
+        const a = ps[i - 1], b = ps[i], L2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2,
+          t = L2 ? Math.max(0, Math.min(1, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / L2)) : 0,
+          q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], d = Math.hypot(q[0] - p[0], q[1] - p[1]);
+        if (d < bd) { bd = d; best = q; }
+      }
+      return best;
     }
     function length(e) {
       if (e.route_status === "INHERITED_STAIR_REFERENCE") return `${e.reference_reserve_m ?? 100} m`;
@@ -65,6 +77,10 @@
     // Card: white box, header line(s) and one row per band with a colour chip (BAND_COLOR); values below -85 dBm get a red
     // frame. Shared by every TestPoint annotation and by antenna labels that carry test values.
     const fh = fs * 0.86, fr = fs * 0.78, LABEL_BG = 0.78;   // white box opacity of labels and cards
+    // TP b for print (user 2026-11-30: label 唔好執得咁埋疊住哂張圖，半透明多小小；天線名可以細小小，但 Testpoint 一定要睇到):
+    // v.otherLabelScale scales the antenna and cable names, v.labelBgOpacity the white box behind them (TestPoint cards
+    // keep LABEL_BG and their size), v.tpFirst places the TestPoint cards before every other label
+    const OS = Number(v.otherLabelScale) || 1, OTHER_BG = v.labelBgOpacity != null ? Number(v.labelBgOpacity) : LABEL_BG;
     const tw = (str, size) => [...String(str)].reduce((w, ch) => w + (ch.codePointAt(0) > 0x2e80 ? size : size * 0.58), 0);
     // card(cx, cy, head, rows, o): head = {t: text or [lines], color, frame, size, weight}; rows = [{b, t, low}] or [{t, c}]
     const card = (cx, cy, head, rows, o = {}) => {
@@ -142,8 +158,10 @@
       let text = "";
       if (
         on &&
+        !v.tpOnly &&   // TestPoint names only (user 2026-11-30): no cable text at all, stair cables included
         (v["lbl" + e.cable] || v.lblLen || e.stair) &&
-        !e.direct_symbol_link
+        !e.direct_symbol_link &&
+        (e.label_show === "show" || (!e.label_hidden && e.label_show !== "hide"))   // label_hidden: automatic; label_show: the user's switch
       ) {
         let longest = 1;
         for (let i = 2; i < ps.length; i++)
@@ -167,7 +185,9 @@
             // (user 2026-11-19: 部份 cox cable 的 label 只顯示 H)
             const ids = [...new Set((s.ids || []).flatMap((id) => (/-H-/.test(id) ? [id, id.replace("-H-", "-L-")] : [id])))];
             ids.forEach((id) => sectionNames.add(id));
-            const anchor = s.anchor || s.anchor_reference || [x, y];
+            // the leader points at the cable itself: the CAD label position projected onto this cable (user 2026-11-24:
+            // 所有 label 的指示點要在該物件上)
+            const anchor = onLine(s.anchor || s.anchor_reference || [x, y], ps);
             text += label(
               anchor[0],
               anchor[1],
@@ -180,13 +200,17 @@
               "edge:" + origin + ":section:" + i,
               `data-e="${esc(e.id)}" data-layer="lbl${e.cable}"`,
               co,
-              fs * 0.9,
+              fs * 0.9 * OS,
+              (v.cadMarks !== 0 && (e.cad_mark === "on" || (e.cad_mark !== "off" && !!(e.no_cad_label || e.cad_duplicate)))),   // no CAD label, or a name the CAD prints twice: yellow box
             );
           }
         }
         // stair cables: names, stair no. and length are in the main label / card; their section labels only repeated them
-        if (!e.stair) sections(e.layout_section_labels || [], e.id);
-        if (e.split_origin && !e.stair)
+        // one label per cable (user 2026-11-25: 一條線裡有兩個 label): with meta.single_cable_label (set by
+        // cad-names-apply-20261124.cjs) the CAD section labels are not drawn; the cable's own label carries its name
+        const single = !!m.meta.single_cable_label;
+        if (!e.stair && !single) sections(e.layout_section_labels || [], e.id);
+        if (e.split_origin && !e.stair && !single)
           sections(
             e.split_origin.layout_section_labels || [],
             e.split_origin.edge_id,
@@ -195,7 +219,7 @@
           names = C.labels(m, e),
           sameSections =
             names.length && names.every((s) => sectionNames.has(s));
-        if (!e.layout_section_labels?.length || L.is_reserve || e.stair) {
+        if (single || !e.layout_section_labels?.length || L.is_reserve || e.stair) {
           const lines = [
             ...(v["lbl" + e.cable] && !sameSections ? names : []),
             // user 2026-11-18: no "Stair Excel F2 = 56 m" line on drawings (the cell stays in the data)
@@ -207,7 +231,7 @@
                 ? [`${e.stair.location || e.stair.code || "LT?"} · From ${e.stair.from || "?"} to ${e.stair.to || "?"}`]
                 : []),
             // no "0 m" on pass-through drawings and on stair copies whose local length is unknown (0 is a placeholder)
-            ...(v.lblLen && !e.stair_pass && e.stair?.local_length_status !== "UNKNOWN_NOT_ZERO_MEASUREMENT" && (!e.layout_section_labels?.length || L.is_reserve || e.stair) ? [length(e)] : []),
+            ...(v.lblLen && !e.stair_pass && e.stair?.local_length_status !== "UNKNOWN_NOT_ZERO_MEASUREMENT" && (single || !e.layout_section_labels?.length || L.is_reserve || e.stair) ? [length(e)] : []),
           ];
           const rows = (STAIR_ON_EDGE[e.id] || []).flatMap(stairRows);
           if (rows.length) {
@@ -215,11 +239,15 @@
             const head = lines.length ? { t: lines, color: co, size: fs * 0.9, weight: 400 } : { t: STAIR_ON_EDGE[e.id][0].stair_no, color: co };
             const c0 = card(0, 0, head, rows), c = card(x + 10 * k + c0.w / 2, y - 9 * k - fs + c0.h / 2, head, rows, { frame: co });
             text += `<g class="rf-label" data-rf-label="true" data-label-key="edge:${esc(e.id)}:main" data-anchor="${x},${y}" data-e="${esc(e.id)}" data-layer="lbl${e.cable}" data-stair-card="${esc(STAIR_ON_EDGE[e.id].map((r) => r.stair_no).join(" "))}">${c.s}</g>`;
-          } else text += label(x, y, lines, "edge:" + e.id + ":main", `data-e="${esc(e.id)}" data-layer="lbl${e.cable}"`, co, fs * 0.9);
+          } else text += label(x, y, lines, "edge:" + e.id + ":main", `data-e="${esc(e.id)}" data-layer="lbl${e.cable}"`, co, fs * 0.9 * OS, (v.cadMarks !== 0 && (e.cad_mark === "on" || (e.cad_mark !== "off" && !!(e.no_cad_label || e.cad_duplicate)))));
         }
       }
+      // cables whose name is not on the CAD drawings: the line itself in a bright yellow band with a darker yellow edge
+      // (user 2026-11-23: CAD 圖沒有 label 的線圈一個明黃色的框，線段本身)
+      const dPath = ps.map((p,i) => (i === 0 || e.layout_breaks?.includes(i) ? "M" : "L") + p.join(" ")).join(" ");
+      const halo = v.cadMarks !== 0 && (e.cad_mark === "on" || (e.cad_mark !== "off" && (e.no_cad_label || e.cad_duplicate))) && (e.label_show === "show" || (!e.label_hidden && e.label_show !== "hide")) ? `<g data-no-cad-line="true" pointer-events="none"><path d="${dPath}" fill="none" stroke="#d9a400" stroke-width="${7 * k}" stroke-linejoin="round" stroke-linecap="round"/><path d="${dPath}" fill="none" stroke="#fff200" stroke-width="${5.6 * k}" stroke-linejoin="round" stroke-linecap="round"/></g>` : "";
       parts.push(
-        `<g data-edge-id="${esc(e.id)}" data-layer="cab${e.cable}"><path d="${ps.map((p,i) => (i === 0 || e.layout_breaks?.includes(i) ? "M" : "L") + p.join(" ")).join(" ")}" fill="none" stroke="${co}" stroke-width="${1.3 * k}" stroke-linejoin="round" stroke-linecap="round"${e.review_only && !e.review_verified ? ' stroke-dasharray="' + 5 * k + " " + 3 * k + '"' : ""}/>${text}</g>`,
+        `<g data-edge-id="${esc(e.id)}" data-layer="cab${e.cable}">${halo}<path d="${dPath}" fill="none" stroke="${co}" stroke-width="${1.3 * k}" stroke-linejoin="round" stroke-linecap="round"${e.review_only && !e.review_verified ? ' stroke-dasharray="' + 5 * k + " " + 3 * k + '"' : ""}/>${text}</g>`,
       );
     }
     const antTop = [];
@@ -238,7 +266,16 @@
               ? "symDev"
               : "symSource";
       // antennas are drawn last, above every other layer (user 2026-11-18: 天線的圖層最高 priority)
-      (n.kind === "antenna" ? antTop : parts).push(P.glyph(m, n, k).replace("<g ", `<g data-layer="${type}" `));
+      (n.kind === "antenna" ? antTop : parts).push(P.glyph(m, n, k).replace("<g ", `<g data-layer="${type}" `).replace(v.tpOnly ? /<text data-port="[^"]*"[^>]*>[^<]*<\/text>/g : /$^/, "")   // tpOnly: no port names either
+        // v.surveyLeaders 0: a symbol drawn away from its survey point gets no dashed line and dot back to it (print sets;
+        // user 2026-12-01: 點位混亂)
+        .replace(v.surveyLeaders === 0 ? /<path data-survey-leader="true"[^>]*\/><circle[^>]*\/>/g : /$^/, "")
+        // v.portMarks 0: no port markers, port names or coloured port stubs, only the symbol (TP b prints; user
+        // 2026-12-01: 點位混亂 — the IN / THRU / COUPLED marks round every coupler crowd the drawing)
+        // v.portNames 0: port marks kept, their IN / THRU / COUPLED words left out; v.portNameScale: the words smaller
+        .replace(v.portNames === 0 ? /<text data-port="[^"]*"[^>]*>[^<]*<\/text>/g : /$^/, "")
+        .replace(Number(v.portNameScale) > 0 ? /(<text data-port="[^"]*"[^>]*?font-size=")([\d.]+)/g : /$^/, (_, a, f) => a + (+f * Number(v.portNameScale)).toFixed(2))
+        .replace(v.portMarks === 0 ? /<path data-port-stub="[^"]*"[^>]*\/>|<g data-port-symbol="[^"]*"[^>]*>.*?<\/g>|<text data-port="[^"]*"[^>]*>[^<]*<\/text>/g : /$^/, ""));
       const attrs = `data-n="${esc(n.id)}" data-layer="${n.kind === "device" ? "lblDev" : n.kind === "antenna" ? "lblAnt" : "lblSource"}"${n.kind === "antenna" ? ' data-label-priority="-0.5"' : ""}`;
       if (n.kind === "antenna" && v.lblAnt) {
         // TestPoint blue tags on this antenna: the label becomes a card (names + one band row each), same style as TP cards
@@ -246,16 +283,19 @@
           info = v.testPoints && !v.tpClean ? (m.meta.test_points?.antenna_info?.[n.label] || []).filter((t) => v["tpb" + String(t).split(":")[0]] !== 0) : [];
         if (on && info.length) {
           const rows = info.map((t) => { const [b, ...rest] = String(t).split(":"), val = rest.join(":").trim(); return { b, t: val, low: parseFloat(val) < -85 }; });
-          const head = { t: C.labels(m, n), color: col, size: fs, weight: 400 }, c0 = card(0, 0, head, rows);
+          const head = { t: C.labels(m, n), color: col, size: fs * OS, weight: 400 }, c0 = card(0, 0, head, rows);
           const c = card(x + 10 * k + c0.w / 2, y - 9 * k - fs + c0.h / 2, head, rows, { frame: col });
           parts.push(`<g class="rf-label" data-rf-label="true" data-label-key="node:${esc(n.id)}" data-anchor="${x},${y}" data-antenna-card="" ${attrs}>${c.s}</g>`);
-        } else parts.push(label(x, y, C.labels(m, n), "node:" + n.id, attrs, col));
+        } else parts.push(label(x, y, C.labels(m, n), "node:" + n.id, attrs, col, fs * OS));
       }
+      // the gold labels (coupler dB, stair feed port / end, "To L5 / …") can be drawn smaller than the others:
+      // v.minorLabelScale (user 2026-11-26: 單獨把黃色這些 label 縮小)
+      const fsMinor = fs * (Number(v.minorLabelScale) || 1);
       if (n.kind === "device" && v.lblDev && on && /^DC(?:\d+|_PENDING)$/.test(n.dev))
         {
           const t = `${n.dev === "DC_PENDING" ? "?" : n.dev.slice(2)} dB`;
           parts.push(
-            `<g class="rf-label" data-device-db="${esc(n.id)}" data-n="${esc(n.id)}" data-rf-label="true" data-label-key="db:${esc(n.id)}" data-anchor="${x},${y}">${labelBox(x, y + 28 * k, [t], fs, deep("#715114"), "middle")}<text x="${x}" y="${y + 28 * k}" text-anchor="middle" fill="${deep("#715114")}" font-size="${fs}" font-weight="700">${esc(t)}</text></g>`,
+            `<g class="rf-label" data-device-db="${esc(n.id)}" data-n="${esc(n.id)}" data-rf-label="true" data-label-key="db:${esc(n.id)}" data-anchor="${x},${y}">${labelBox(x, y + 28 * k, [t], fsMinor, deep("#715114"), "middle")}<text x="${x}" y="${y + 28 * k}" text-anchor="middle" fill="${deep("#715114")}" font-size="${fsMinor}" font-weight="700">${esc(t)}</text></g>`,
           );
         }
       // the end of a stair cable ("LT15c / To L4") repeats the stair cable's own label (stair no. · From .. to ..): not drawn
@@ -266,15 +306,22 @@
       const endText = n.display ? [n.display] : stairEdge ? [sto && sto !== m.meta.floor ? `To ${sto}` : `${sloc || "Stair"} end`] : null;
       // stair feed ports: one line "LT15C feed port" (user 2026-11-18), the ORU / via lines stay in the data
       const feedText = n.kind === "source" && n.feed_annotation?.stair_no ? [`${n.feed_annotation.stair_no} feed port`] : null;
-      if (["source", "termination"].includes(n.kind) && v.lblSource !== 0)
+      // dummy loads (50 ohm terminations: "50 ohm load", "DL1 / 50 ohm") have no label (user 2026-11-23: 隱藏 dummy load 的 label)
+      const dummyLoad = n.kind === "termination" && !stairEdge && !n.display && /\bohm\b|^DL\d/i.test(String(n.label || ""));
+      // TestPoint-only prints still name the stair feeds, by their stair code (user 2026-12-01: 把樓梯的這些 feed 的 label 顯示（LTxx）)
+      const feedCode = n.kind === "source" && (n.stair_pass || n.feed_annotation?.stair_no) ? n.feed_annotation?.stair_no || (String(n.label || "").match(/\b(LT\w+)\b/i) || [])[1] : null;
+      if (v.tpOnly && feedCode && !n.label_hidden) parts.push(label(x, y, [feedCode], "node:" + n.id, `data-n="${esc(n.id)}" data-layer="tpFeed"`, "#715114", fs * 0.9));
+      if (["source", "termination"].includes(n.kind) && v.lblSource !== 0 && !dummyLoad && !n.label_hidden)
         parts.push(
-          label(x, y, feedText || endText || [n.label || n.id, ...(n.kind === "source" ? n.feed_annotation?.lines || [] : [])], "node:" + n.id, attrs, "#715114"),
+          label(x, y, feedText || endText || [n.label || n.id, ...(n.kind === "source" ? n.feed_annotation?.lines || [] : [])], "node:" + n.id, attrs, "#715114", fsMinor),
         );
     }
     // TestPoint layer (meta.test_points of the floor JSON, CAD mm). Every annotation is a white card: a header line and
     // one row per band. Bands carry a fixed colour chip (BAND_COLOR); values below -85 dBm get a red frame. Leaders run from the
     // card edge to the target: TP = yellow pin, measured point = black diamond, stair reading = green dot.
     const TPD = m.meta.test_points, TT = m.meta.coordinate_transform;
+    // v.tpLabelScale: TestPoint names larger than the other labels (user 2026-11-30: 只留 tp label，tp label 字體要大一點)
+    const TPS = Number(v.tpLabelScale) || 1;
     if (v.testPoints && TPD && TT) {
       const cv = (p) => [(p[0] - TT.lo[0]) * TT.canvas_per_mm + 100, (TT.hi[1] - p[1]) * TT.canvas_per_mm + 100],
         g = [], bandOrder = ["400", "800", "1795", "1910"], LOW = -85,
@@ -289,7 +336,7 @@
       // data-tp = the TestPoint item the card shows (click it to edit: testpoint-edit.js); the selected one is highlighted
       const TPSEL = host.RFTestPointEdit?.selected;
       const movable = (c, key, anchor, color, w = 0.7, ref = "") =>
-        `<g class="rf-label" data-rf-label="true" data-label-key="${esc(key)}" data-anchor="${anchor ? anchor.join(",") : `${c.x + c.w / 2},${c.y + c.h / 2}`}" data-keep-place="" data-label-priority="3" data-leader-color="${color}" data-leader-width="${w * k}"${ref ? ` data-tp="${esc(ref)}"` : ""}${ref && ref === TPSEL ? " data-tp-selected=\"\"" : ""}>${c.s}</g>`;
+        `<g class="rf-label" data-rf-label="true" data-label-key="${esc(key)}" data-anchor="${anchor ? anchor.join(",") : `${c.x + c.w / 2},${c.y + c.h / 2}`}" data-keep-place="" data-label-priority="${v.tpFirst ? -2 : 3}" data-leader-color="${color}" data-leader-width="${w * k}"${ref ? ` data-tp="${esc(ref)}"` : ""}${ref && ref === TPSEL ? " data-tp-selected=\"\"" : ""}>${c.s}</g>`;
       const leader = (c, p, color, w = 0.7) => { const e = edge(c, p); return Math.hypot(e[0] - p[0], e[1] - p[1]) < 2 * k ? "" : `<line x1="${e[0]}" y1="${e[1]}" x2="${p[0]}" y2="${p[1]}" stroke="${color}" stroke-width="${w * k}"/>`; };
       const diamond = ([x, y], color = "#111", ref = "") => { const d = 2.6 * k; return `<path data-label-obstacle=""${ref ? ` data-tp-point="${esc(ref)}"` : ""} d="M${x},${y - d}L${x + d},${y}L${x},${y + d}L${x - d},${y}z" fill="white" stroke="${color}" stroke-width="${0.8 * k}"/>`; };
       const dbm = (vs) => vs.map((x) => `${x} dBm`).join(" / ");
@@ -328,7 +375,7 @@
         if (sr.deleted) continue;
         const rows = v.tpClean ? [] : stairRows(sr);
         const head = sr.name || (String(sr.text).match(/LT\s*\S+/i) || [sr.stair_no])[0];
-        const c = card(...cv(sr.label_mm), { t: head, color: "#6b21a8" }, rows, { frame: "#7a1f86" });
+        const c = card(...cv(sr.label_mm), { t: head, color: "#6b21a8", size: fh * TPS }, rows, { frame: "#7a1f86" });
         const tip = sr.tip_mm && cv(sr.tip_mm);
         g.push(`<g data-testpoint-stair="${esc(sr.stair_no)}"><title>${esc(`${head} | ${sr.stair_no} | ${sr.text || ""}`)}</title>${tip ? pin(tip, "s:" + si) : ""}${movable(c, "tps:" + sr.stair_no + ":" + Math.round(sr.label_mm[0]), tip, "#7a1f86", 0.6, "s:" + si)}</g>`);
       }
@@ -351,7 +398,7 @@
         // the room hint (nearest antenna in another room) was decided for delivery (2026-11-18): only in the tooltip now
         void review;
         const name = String(t.name || t.tp);   // TestPoint name, e.g. PRJ-L2-TP-001
-        const c = card(...lp, { t: name, color: "#6b21a8" }, rows, { frame: "#7a1f86" });
+        const c = card(...lp, { t: name, color: "#6b21a8", size: fh * TPS }, rows, { frame: "#7a1f86" });
         let s = "";
         if (moved) { const [ox, oy] = cv(t.original_mm); s += `<circle cx="${ox}" cy="${oy}" r="${3 * k}" fill="none" stroke="#9a8a40" stroke-dasharray="${2 * k} ${1.5 * k}"/><line x1="${ox}" y1="${oy}" x2="${p[0]}" y2="${p[1]}" stroke="#9a8a40" stroke-width="${0.6 * k}" stroke-dasharray="${2 * k} ${1.5 * k}"/>`; }
         const [x, y] = p, q = 0.8 * k;
@@ -369,12 +416,29 @@
         parts.push(`<g data-rx-warning="true" data-layer="rxWarnings"><circle cx="${x}" cy="${y}" r="${9*k}" fill="none" stroke="#c7202b" stroke-width="${1.8*k}"/>${label(x,y,[caption],'rx:'+key,`data-n="${esc(n.id)}"`,'#ba1626',fs*.9)}</g>`);
       }
     }
+    // cable names: CAD labels with no cable in the model, names printed twice, model / CAD conflicts
+    // (meta.cad_name_problems, scripts/integration/cad-names-apply-20261124.cjs; user 2026-11-24: 缺失和重複衝突則標注)
+    // VIS.cadMarks = 0: a clean set without the CAD review marks (user 2026-11-25: 一份不要標記黃色)
+    // the notes are not drawn any more (user 2026-11-25: 不用寫理由為什麼標注了): the cable labels carry the yellow box,
+    // the reasons are in the corrections list; VIS.cadNameProblems = 1 brings the notes back
+    if (on && m.meta.coordinate_transform && v.cadNameProblems === 1 && v.cadMarks !== 0) {
+      const TS = m.meta.coordinate_transform, cvs = (p) => [(p[0] - TS.lo[0]) * TS.canvas_per_mm + 100, (TS.hi[1] - p[1]) * TS.canvas_per_mm + 100];
+      const T = { missing_in_model: "CAD 有、模型缺", missing_in_cad: "模型有、CAD 缺", duplicate: "名稱重複", cad_duplicate: "CAD 名稱重複", conflict: "名稱衝突" };
+      for (const [i, c] of (m.meta.cad_name_problems || []).entries()) {
+        if (!c.mm || !c.mm.every(Number.isFinite) || c.mm[0] < TS.lo[0] || c.mm[0] > TS.hi[0] || c.mm[1] < TS.lo[1] || c.mm[1] > TS.hi[1]) continue;
+        const [x, y] = cvs(c.mm), names = (c.names || []).slice(0, 2).map((s) => String(s).replace(/^PRJ-RS-/, ""));
+        // one form for every CAD error: a yellow box note (the same box as a cable with no CAD label), a small yellow dot at the place
+        parts.push(`<g data-cad-name-problem="${esc(c.type)}"><circle cx="${x}" cy="${y}" r="${2.6 * k}" fill="#fff200" stroke="#b8860b" stroke-width="${0.8 * k}"/>${label(x, y, [`${T[c.type] || c.type}${names.length ? "：" + names.join(" / ") : ""}`], "cadname:" + i, "", "#7a5c00", fs * 0.8, true)}</g>`);
+      }
+    }
     // stairs in the stair Excel with no cable in the model (meta.stair_checks, scripts/integration/stair-single-feed.cjs):
     // dashed orange ring at the CAD stair label, shown with the leaky-cable layer
     if (v.cabLCK && m.meta.coordinate_transform) {
       const TS = m.meta.coordinate_transform, cvs = (p) => [(p[0] - TS.lo[0]) * TS.canvas_per_mm + 100, (TS.hi[1] - p[1]) * TS.canvas_per_mm + 100];
       for (const c of m.meta.stair_checks || []) {
         if (c.code !== 'STAIR_NOT_MODELLED' || !c.mm) continue;
+        // a marker outside the floor would make the export page take it in and shrink the drawing (L1, 2026-11-25)
+        if (c.mm[0] < TS.lo[0] || c.mm[0] > TS.hi[0] || c.mm[1] < TS.lo[1] || c.mm[1] > TS.hi[1]) continue;
         const [x, y] = cvs(c.mm);
         parts.push(`<g data-stair-missing="${esc(c.stair)}"><circle cx="${x}" cy="${y}" r="${12 * k}" fill="none" stroke="#d97706" stroke-width="${1.6 * k}" stroke-dasharray="${3 * k} ${2 * k}"/>${label(x, y, [`模型缺 ${c.stair} ${c.from}→${c.to}`, `Excel ${c.cell} = ${c.excel_m} m`], 'stairmiss:' + c.stair + c.from + c.to, '', '#b45309', fs * .85)}</g>`);
       }
@@ -387,7 +451,7 @@
     }
     parts.push(...antTop);
     if (v.legend) {
-      const lg = host.RFOriginal.legend(0, 0),
+      const lg = host.RFOriginal.legend(0, 0, { portKey: v.portNames === 0 && !v.tpOnly }),
         scale = fs / 10,
         pos = m.meta.legend_position || [20, 20];
       parts.push(

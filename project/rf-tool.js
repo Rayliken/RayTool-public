@@ -12,8 +12,8 @@ let ACTIVE_PDF_BYTES = null,
 const LINE_LABEL_DEFAULTS = Object.fromEntries([
   "nameCOX12", "lengthCOX12", "nameCOX114", "lengthCOX114",
   "nameLCK", "lengthLCK", "nameUNRESOLVED", "lengthUNRESOLVED",
-  "antenna", "device", "ports", "source", "stairs", "legend"
-].map(key => [key, true]));
+  "antenna", "device", "portRoles", "ports", "source", "stairs", "legend"
+].map(key => [key, !/^(nameCOX|length)/.test(key)]));   // coax names and lengths hidden by default (user 2026-11-24); port names IN / THRU / COUPLED shown (user 2026-11-26)
 let LINE_LABELS = { ...LINE_LABEL_DEFAULTS };
 const toolLayerDefaults = {
   background: 1,
@@ -165,6 +165,24 @@ function drawToolScene() {
         "pointer-events": "none",
       }),
     );
+    for (const end of ["a", "b"]) {
+      const p = end === "a" ? ps[0] : ps.at(-1);
+      svg.append(
+        el("circle", {
+          "data-editor-overlay": "reconnect",
+          "data-reconnect-edge": sel.id,
+          "data-end": end,
+          cx: p[0],
+          cy: p[1],
+          r: 6 / view.z,
+          fill: "#fff6d7",
+          stroke: "#b07a11",
+          "stroke-width": 1.7 / view.z,
+          style: "pointer-events:all;cursor:crosshair",
+        }),
+      );
+    }
+    // (drawn after the end handles, so an end handle never covers a bend point next to it)
     // bend points of the selected cable: square handles, drag to move (Shift: horizontal / vertical to the previous point),
     // double-click a handle to remove it, double-click the cable to add one (user 2026-11-19: 轉彎節點移動不了)
     const raw = M.edges[sel.id].pts || [];
@@ -184,23 +202,6 @@ function drawToolScene() {
           style: "pointer-events:all;cursor:move",
         }),
       );
-    for (const end of ["a", "b"]) {
-      const p = end === "a" ? ps[0] : ps.at(-1);
-      svg.append(
-        el("circle", {
-          "data-editor-overlay": "reconnect",
-          "data-reconnect-edge": sel.id,
-          "data-end": end,
-          cx: p[0],
-          cy: p[1],
-          r: 6 / view.z,
-          fill: "#fff6d7",
-          stroke: "#b07a11",
-          "stroke-width": 1.7 / view.z,
-          style: "pointer-events:all;cursor:crosshair",
-        }),
-      );
-    }
   }
   for (const n of Object.values(M.nodes))
     if (
@@ -620,10 +621,10 @@ for (const el of document.querySelectorAll("[data-line-label-all]"))
   };
 function buildToolTopology() {
   saveViewSettings();
-  const r = RFLine.render(M),
+  // the line diagram is laid out for the label size (spacing grows with the text), so its text is not scaled afterwards
+  const r = RFLine.render(M, { font: UI.font, shelfWidth: window.LINE_SHELF_W }),
     doc = new DOMParser().parseFromString(r.svg, "image/svg+xml"),
-    root = doc.documentElement,
-    ratio = UI.font / 9;
+    root = doc.documentElement;
   for (const g of [...root.querySelectorAll("[data-edge-id]")]) {
     const e = M.edges[g.getAttribute("data-edge-id")];
     if (e && !VIS["cab" + e.cable]) {
@@ -649,21 +650,13 @@ function buildToolTopology() {
     const node = M.nodes[g.getAttribute("data-node-id")];
     if (node && LINE_LABELS[node.kind] === false)
       g.querySelectorAll("text[data-n]").forEach(t => t.remove());
-    if (LINE_LABELS.ports === false)
+    if (LINE_LABELS.portRoles !== true)
       g.querySelectorAll("text[data-port]").forEach(t => t.remove());
   }
   if (LINE_LABELS.source === false)
     root.querySelectorAll("[data-source-caption]").forEach(t => t.remove());
   if (LINE_LABELS.legend === false)
     root.querySelectorAll("[data-legend]").forEach(g => g.remove());
-  for (const t of root.querySelectorAll(
-    "[data-node-id] text,[data-edge-id] text",
-  )) {
-    const f = Number(t.getAttribute("font-size"));
-    if (f) t.setAttribute("font-size", f * ratio);
-    for (const sp of t.querySelectorAll("tspan[dy]"))
-      sp.setAttribute("dy", Number(sp.getAttribute("dy")) * ratio);
-  }
   if(!VIS.rxWarnings)root.querySelectorAll('[data-rx-warning]').forEach(g=>g.remove());
   const placed = RFLabels.resolve(
     new XMLSerializer().serializeToString(root),
