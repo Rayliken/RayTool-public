@@ -75,6 +75,10 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
 #card .guide { display: flex; align-items: center; gap: 12px; }
 #card .guide svg { width: 44px; height: 44px; flex: none; transition: transform 0.15s linear; }
 #card .guide b { font-size: 22px; }
+#card ol.steps { margin: 8px 0 2px; padding-left: 22px; font-size: 14px; color: var(--dim); }
+#card ol.steps li { margin: 2px 0; }
+#card ol.steps li.now { color: var(--ink); font-weight: 700; }
+#card .warn { color: #f5d96b; }
 .x { float: right; border: 0; background: none; color: var(--dim); font-size: 20px; line-height: 1; padding: 0 0 6px 10px; }
 #stat { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .chip { font-size: 12.5px; padding: 3px 9px; border-radius: 999px; background: #22384d; color: var(--dim); white-space: nowrap; }
@@ -128,6 +132,13 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
 #welcome .big.primary { background: var(--accent2); border-color: var(--accent2); }
 #welcome ol { color: var(--dim); padding-left: 20px; }
 #welcome li { margin: 4px 0; }
+#welcome form { margin: 4px 0 12px; }
+#welcome .lbl { display: block; font-weight: 700; margin: 4px 0 6px; }
+#pw { width: 100%; height: 50px; border-radius: 12px; border: 1px solid var(--line); background: #0b1622; padding: 0 14px; font-size: 18px;
+  -webkit-user-select: text; user-select: text; }
+#welcome .msg { color: #ff9a9d; min-height: 1.3em; font-weight: 600; }
+#welcome .note { color: var(--dim); font-size: 13px; margin: 0; }
+#wClose { position: absolute; right: 16px; top: calc(var(--top) + 14px); font-size: 26px; }
 
 #busy { position: fixed; inset: 0; z-index: 60; background: #0009; display: grid; place-items: center; }
 #busy div { background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; display: flex; gap: 12px; align-items: center; max-width: 80vw; }
@@ -179,10 +190,11 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
   <div class="note" id="menuProj">未開啟專案</div>
 
   <h4>專案</h4>
+  <button class="btn" id="siteBtn" hidden>載入／更新專案（需要密碼）</button>
   <button class="btn" id="openBtn">開啟專案檔（.raytool）…</button>
   <button class="btn" id="demoBtn">試用示範專案</button>
   <button class="btn danger" id="forgetBtn">從這部手機移除專案資料</button>
-  <div class="note">專案檔由專案負責人另外提供。檔案只在這部手機上讀取，存在這個瀏覽器裏供離線使用，不會上傳。</div>
+  <div class="note">密碼和專案檔由專案負責人另外提供。資料只在這部手機上解密和讀取，存在這個瀏覽器裏供離線使用，不會上傳。</div>
 
   <h4>顯示</h4>
   <label class="row">底圖<input type="checkbox" data-layer="under" /></label>
@@ -192,6 +204,13 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
   <label class="row">TestPoint<input type="checkbox" data-layer="tp" /></label>
   <label class="row">名稱<input type="checkbox" data-layer="label" /></label>
   <label class="row">走過的路線<input type="checkbox" data-layer="trail" /></label>
+
+  <h4>路線</h4>
+  <label class="row">可以走深圳（SZ）區的樓梯和電梯<input type="checkbox" data-route="sz" /></label>
+  <label class="row">只用電梯（不走樓梯）<input type="checkbox" data-route="noStairs" /></label>
+  <label class="row">導航時把位置貼近路線<input type="checkbox" data-route="snap" /></label>
+  <div class="note" id="routeNote"></div>
+  <div class="note" style="margin-top:6px">路線按 CAD 底圖的牆和門計算，樓梯和電梯的位置來自圖紙，扶手電梯未計入。虛線是圖上看不到門口的地方，實際可能要繞路。手機分不出樓層：到了樓梯或電梯，上／落到那層後按「已到 Lx」。</div>
 
   <h4>定位設定</h4>
   <label class="row" style="display:block">步長 <b id="stepVal"></b><input type="range" id="stepLen" min="0.40" max="1.00" step="0.01" /></label>
@@ -210,7 +229,8 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
     <li>按 <b>校準方向</b>：拿着手機面向一個看得見的地方（門口、柱、天線），在圖上點它。</li>
     <li>走路時藍點跟着你移動。兩指縮放、旋轉地圖；右上指南針按鈕切換「圖紙向上／跟隨方向」。</li>
     <li>走偏了：<b>長按</b>地圖上你真正的位置；或點一支天線 › <b>我在這裏</b>。修正後會提示是否調整方向和步長。</li>
-    <li>搜尋天線、TestPoint 名稱，按 <b>導航</b> 會顯示距離和方向。</li>
+    <li>搜尋天線、TestPoint 名稱，按 <b>導航到這裏</b>：藍線是路線（包括樓梯和電梯），卡片列出每一步；箭嘴指向前面的路。</li>
+    <li>到了樓梯或電梯，上／落到那層後按 <b>已到 Lx</b>，位置會放在那層的同一條樓梯或電梯。</li>
   </ol>
   <div class="note">室內收不到衛星 GPS，位置是由步數和方向推算的：走得越遠誤差越大，看到明顯的位置就修正一次。搭電梯、扶手電梯時不會計步，到了另一層要選樓層並確認位置。</div>
 
@@ -220,13 +240,21 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
 </aside>
 
 <div id="welcome" hidden>
+  <button class="x" id="wClose" hidden aria-label="關閉">✕</button>
   <p class="brand">Ray<span>Tool</span> 定位</p>
-  <p>在手機上看樓層 Layout，設定你現在的位置，走路和轉身時位置會跟着移動。</p>
+  <p>在手機上看樓層 Layout，設定你現在的位置，走路和轉身時位置會跟着移動。搜尋天線或 TestPoint，可以導航過去（包括樓梯和電梯）。</p>
+  <form id="siteBox" hidden autocomplete="on">
+    <label class="lbl" for="pw">專案密碼</label>
+    <input id="pw" name="password" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="向專案負責人索取" />
+    <button class="big primary" type="submit" id="wSite">載入專案</button>
+    <div class="msg" id="pwMsg"></div>
+    <p class="note" id="siteNote"></p>
+  </form>
   <button class="big primary" id="wOpen">開啟專案檔（.raytool）</button>
   <button class="big" id="wDemo">試用示範專案</button>
   <ol>
-    <li>專案檔由專案負責人另外提供，先存到手機（例如「檔案」App 或下載資料夾）。</li>
-    <li>按「開啟專案檔」選它。檔案只在這部手機上讀取，不會上傳；之後離線也能打開。</li>
+    <li>輸入專案密碼，按「載入專案」：第一次會下載專案資料，之後存在這部手機，離線也能打開。</li>
+    <li>或者按「開啟專案檔」，選專案負責人給你的 .raytool 檔案。檔案只在這部手機上讀取，不會上傳。</li>
     <li>選樓層 › 設定位置 › 開始定位 › 校準方向，然後走路。</li>
   </ol>
 </div>
@@ -236,6 +264,7 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
 <input id="file" type="file" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0" tabindex="-1" aria-hidden="true" />
 
 <script src="../vendor/pdf.min.js"></script>
+<script src="route.js"></script>
 <script src="gps.js"></script>
 </body>
 </html>

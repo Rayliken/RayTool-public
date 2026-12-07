@@ -17,11 +17,15 @@ address) in Chrome or Edge.
 
 ## On a phone: RayTool 定位
 
-Open `gps/` (this repository's GitHub Pages address + `/gps/`) on the phone and load a `.raytool` project file (or tap
-示範 for the demo). Tap 設定位置 and then where you stand, 開始定位, 校準方向 (tap a point straight ahead), and walk: the dot
-moves with your steps and the compass. Long-press the map to correct your position. The project file stays on the phone.
+Open `gps/` (this repository's GitHub Pages address + `/gps/`) on the phone. Type the project password (ask the project
+owner) to load the project kept here, or load a `.raytool` project file, or tap 示範 for the demo. Tap 設定位置 and then
+where you stand, 開始定位, 校準方向 (tap a point straight ahead), and walk: the dot moves with your steps and the compass.
+Long-press the map to correct your position. Search for an antenna or TestPoint and tap 導航到這裏 for a walking route,
+across floors by stairs and lifts (at the stair or lift, tap 已到 + the floor). The project stays on the phone.
 
 ## Notes
 
-- This package holds the tool only. No project data, drawings or results are included.
+- The tool holds no project data, drawings or results. `gps/site.json` and `gps/site-*.bin` are one project for the
+  phone page, encrypted (AES-256-GCM, key from the password by PBKDF2-SHA256, 600 000 rounds): without the password
+  they cannot be read.
 - Default naming follows `PRJ-RS-<floor>-<band>-<kind>-<number>`.

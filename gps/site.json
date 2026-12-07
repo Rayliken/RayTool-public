@@ -1,0 +1,36 @@
+{
+ "format": "raytool-gps-site/1",
+ "version": "2026-12-07-c8a6be6b0a",
+ "built": "2026-12-07",
+ "size": 57243083,
+ "chunk": 4194304,
+ "parts": [
+  {
+   "file": "site-1.bin",
+   "size": 16777280
+  },
+  {
+   "file": "site-2.bin",
+   "size": 16777280
+  },
+  {
+   "file": "site-3.bin",
+   "size": 16777280
+  },
+  {
+   "file": "site-4.bin",
+   "size": 6911467
+  }
+ ],
+ "kdf": {
+  "name": "PBKDF2",
+  "hash": "SHA-256",
+  "iterations": 600000,
+  "salt": "hl1iBUiXvnwVpjsL1eEIXQ=="
+ },
+ "iv": "bOzRQsMMN4d6Tlgb",
+ "check": {
+  "iv": "km5VMB5yNGAEEl8x",
+  "data": "CgJga6ebadA9XLZ9CJxNnWJGG7X7VseSODA4aqubpUw="
+ }
+}

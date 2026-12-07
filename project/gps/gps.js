@@ -10,7 +10,12 @@
    the phone only and kept in this browser (IndexedDB) for offline use; nothing is uploaded.
    Coordinates are the floor model's (node x / y). The CAD underlay is placed with meta.cad_pdf_registration.pdf_to_canvas
    (as rf-tool.js paintVisiblePDF), TestPoints come from CAD mm with meta.coordinate_transform (as rf-scene.js), and
-   metres per unit is meta.scale. */
+   metres per unit is meta.scale.
+   Routes (user 2026-12-07: 自動尋路功能，電梯樓梯通往不同樓層): with the walk data of the GPS site pack, 導航到這裏 plans
+   a route over the floor and through stairs and lifts (route.js), draws it, lists the steps, and at a stair or lift asks
+   you to confirm the new floor (a browser cannot tell floors apart). Without walk data, a straight line as before.
+   The project on the public site is encrypted (user: 加密，輸入密碼才載入; scripts/integration/gps-site-pack.cjs): the
+   page asks for the password once, downloads and decrypts it on the phone and keeps it there. */
 (() => {
   "use strict";
   const $ = (s) => document.querySelector(s);
@@ -39,6 +44,7 @@
   const LAYERS = { under: 1, cable: 1, ant: 1, dev: 1, tp: 1, label: 1, trail: 1 };
   const CFG = Object.assign({ step: 0.7, sens: "mid", source: "compass" }, store.get("cfg", {}));
   CFG.layers = Object.assign({}, LAYERS, CFG.layers);
+  CFG.route = Object.assign({ sz: false, noStairs: false, snap: true }, CFG.route);
   const saveCfg = () => store.set("cfg", CFG);
   const SENS = { low: 1.7, mid: 1.15, high: 0.75 }; // m/s² above the running mean that counts as a step
 
@@ -50,6 +56,8 @@
     pos: null, trail: [], leg: null, tracking: false, steps: 0, walked: 0,
     heading: null, manualHeading: null, off: { compass: null, gyro: null },
     mode: "", sel: null, target: null, arrived: false, guideT: 0,
+    walk: null, site: null, route: null, routeT: 0, offN: 0, prompted: {},
+    hereF: null, // the floor you are on (looking at another floor, e.g. a search result, does not change it)
   };
   let W = innerWidth, H = innerHeight, AY = H / 2, SHEET_TOP = H;
 
@@ -166,6 +174,110 @@
     return (h >>> 0).toString(36);
   }
 
+  // ======================================================================
+  // the project on the public site, encrypted (scripts/integration/gps-site-pack.cjs): ../../gps/site.json says how,
+  // site-1.bin … hold it. The key comes from the password (PBKDF2-SHA256); each 4 MiB piece is AES-GCM with its own IV.
+  // Decrypted it is "RTGS1\0", the header's length (u32), the header (gzip JSON: floors, underlay pages, walk data) and
+  // the CAD underlay PDF.
+  // ======================================================================
+  const SITE = new URL("../../gps/site.json", location.href);
+  async function getSite(ms = 8000) {
+    try {
+      const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), ms);
+      const r = await fetch(SITE, { cache: "no-cache", signal: ctl.signal });
+      clearTimeout(t);
+      if (!r.ok) return null;
+      const j = await r.json();
+      return j?.format === "raytool-gps-site/1" && Array.isArray(j.parts) ? j : null;
+    } catch (e) { return null; }
+  }
+  const siteMB = (info) => Math.round(info.parts.reduce((a, q) => a + q.size, 0) / 1048576);
+  async function siteKey(info, pw) {
+    const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw.normalize("NFC")), "PBKDF2", false, ["deriveKey"]);
+    const key = await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: fromB64(info.kdf.salt), iterations: info.kdf.iterations },
+      base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    try {
+      const t = await crypto.subtle.decrypt({ name: "AES-GCM", iv: fromB64(info.check.iv) }, key, fromB64(info.check.data));
+      return new TextDecoder().decode(t) === "raytool-gps-site" ? key : null;
+    } catch (e) { return null; }
+  }
+  async function downloadSite(info, key, progress) {
+    const C = info.chunk, E = C + 16, iv0 = fromB64(info.iv), total = info.size, n = Math.ceil(total / C);
+    const encTotal = info.parts.reduce((a, q) => a + q.size, 0), buf = new Uint8Array(E);
+    let hdr = null, pdf = null, L = -1, ci = 0, fill = 0, got = 0;
+    // a decrypted piece: bytes [off, off + length) of the plain pack, copied straight into the header or the PDF
+    const place = (plain, off) => {
+      if (L < 0) {
+        if (String.fromCharCode(...plain.subarray(0, 6)) !== "RTGS1\0") throw Error("專案資料的格式不對");
+        L = new DataView(plain.buffer, plain.byteOffset, 10).getUint32(6, true);
+        hdr = new Uint8Array(L); pdf = new Uint8Array(Math.max(0, total - 10 - L));
+      }
+      const a = off, b = off + plain.length, h0 = Math.max(a, 10), h1 = Math.min(b, 10 + L), p0 = Math.max(a, 10 + L), p1 = Math.min(b, total);
+      if (h1 > h0) hdr.set(plain.subarray(h0 - a, h1 - a), h0 - 10);
+      if (p1 > p0) pdf.set(plain.subarray(p0 - a, p1 - a), p0 - 10 - L);
+    };
+    const open = async (data) => {
+      const iv = iv0.slice(), dv = new DataView(iv.buffer);
+      dv.setUint32(8, (dv.getUint32(8) ^ ci) >>> 0);
+      let plain;
+      try { plain = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data)); }
+      catch (e) { throw Error("解密失敗：下載不完整，或者網上的資料剛更新了。請再試一次。"); }
+      place(plain, ci * C); ci++;
+    };
+    for (const part of info.parts) {
+      const r = await fetch(new URL(part.file, SITE), { cache: "no-cache" });
+      if (!r.ok || !r.body) throw Error(`下載失敗（HTTP ${r.status}）`);
+      const rd = r.body.getReader();
+      for (;;) {
+        const { done, value } = await rd.read();
+        if (done) break;
+        got += value.length; progress(got, encTotal);
+        for (let o = 0; o < value.length;) {
+          const k = Math.min(E - fill, value.length - o);
+          buf.set(value.subarray(o, o + k), fill); fill += k; o += k;
+          if (fill === E) { await open(buf); fill = 0; }
+        }
+      }
+    }
+    if (fill) await open(buf.subarray(0, fill));
+    if (ci !== n || !hdr) throw Error("下載不完整，請在網絡好的地方再試一次。");
+    const text = await new Response(new Blob([hdr]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+    const p = JSON.parse(text);
+    if (p?.format !== "raytool-gps-pack/1" || !p.catalog) throw Error("專案資料的格式不對");
+    return { name: p.name || "RayTool 專案", catalog: p.catalog, underlay: p.underlay || {}, pdf: isPDF(pdf) ? pdf : null, walk: p.walk || null, site: { version: info.version } };
+  }
+  // password -> key -> download -> this phone. Returns "pw" when the password is wrong, true when the project is open.
+  async function loadSite(pw, info) {
+    closeMenu();
+    info = info || (await getSite());
+    if (!info) { alert("連不到網上的專案資料。請連上網絡再試。"); return false; }
+    if (!window.crypto?.subtle || typeof DecompressionStream === "undefined") { alert("這個瀏覽器太舊，不能載入專案資料。請用新版的 Chrome 或 Safari。"); return false; }
+    busy("檢查密碼…");
+    await tick();
+    let key = null;
+    try { key = await siteKey(info, pw); } catch (e) { key = null; }
+    if (!key) { hideBusy(); return "pw"; }
+    let p, shown = 0;
+    try {
+      p = await downloadSite(info, key, (got, tot) => {
+        const now = performance.now();
+        if (now - shown > 150 || got === tot) { shown = now; busy(`下載專案資料 ${(got / 1048576).toFixed(1)} / ${(tot / 1048576).toFixed(1)} MB…`); }
+      });
+    } catch (e) { hideBusy(); alert(e.message || String(e)); return false; }
+    store.set("sitepw", pw);
+    busy("開啟專案…");
+    await tick();
+    await usePack(p, true);
+    $("#welcome").hidden = true;
+    return true;
+  }
+  // a newer version on the site: with the password kept on this phone, else ask for it
+  async function updateSite(info) {
+    const pw = store.get("sitepw", "");
+    if (pw) { const r = await loadSite(pw, info); if (r !== "pw") return; }
+    showWelcome(true, "密碼已更改，請輸入新的密碼。");
+  }
+
   async function openFile(f) {
     closeMenu();
     busy(`讀取 ${f.name}…`);
@@ -194,14 +306,18 @@
       if (fresh) {
         // stored before pdf.js takes the bytes (they move to its worker)
         busy("存到這部手機（離線用）…");
-        try { await idbPut("pack", { v: 1, name: p.name, catalog: p.catalog, underlay: p.underlay, pdf: p.pdf, savedAt: Date.now() }); S.cached = true; }
+        try { await idbPut("pack", { v: 1, name: p.name, catalog: p.catalog, underlay: p.underlay, pdf: p.pdf, walk: p.walk || null, site: p.site || null, savedAt: Date.now() }); S.cached = true; }
         catch (e) { S.cached = false; toast("未能存到這部手機（空間不足？），下次要重新開啟檔案", null, 6000); }
       } else S.cached = true;
       if (S.pdf) { try { await S.pdf.destroy(); } catch (e) {} S.pdf = null; }
       releaseImages();
       S.pack = { name: p.name || "RayTool 專案", catalog: p.catalog, underlay: p.underlay || {} };
-      S.key = keyOf(S.pack); S.idx = null; S.sel = null; S.target = null; S.floor = "";
+      S.key = keyOf(S.pack); S.idx = null; S.sel = null; S.target = null; S.route = null; S.floor = "";
+      S.walk = /^raytool-gps-walk\/2$/.test(p.walk?.format || "") ? p.walk : null;
+      S.site = p.site || null;
+      walkToWorker();
       S.off = { compass: store.get("off." + S.key, {}).compass ?? null, gyro: null };
+      S.hereF = store.get("here." + S.key, null);
       SEN.hv = null;
       const bytes = p.pdf instanceof Uint8Array ? p.pdf : p.pdf ? new Uint8Array(p.pdf) : null;
       if (isPDF(bytes) && window.pdfjsLib) {
@@ -304,7 +420,9 @@
     S.page = null;
   }
 
-  async function openFloor(f, carry = false) {
+  // carry: true = take your position along (the stair or lift you stand at, else the floor-to-floor matrix);
+  // [x, y] = put it there (the stair or lift you came by, with the words in why)
+  async function openFloor(f, carry = false, why = "") {
     if (!S.pack?.catalog[f]) return;
     const prev = { floor: S.floor, pos: S.pos, G: S.G };
     if (S.floor) savePos();
@@ -312,18 +430,45 @@
     S.sel = null; S.trail = []; S.leg = null; S.arrived = false;
     $("#floor").value = f;
     store.set("floor." + S.key, f);
-    // the position on the new floor: carried over in CAD mm when both floors have the CAD frame (stairs, lifts),
-    // otherwise the last one kept for that floor
-    let p = store.get("pos." + S.key, {})[f] || null, carried = false;
-    if (carry && prev.pos && prev.floor && prev.floor !== f && prev.G?.T && S.G.T) { p = S.G.T.w(prev.G.T.mm(prev.pos.x, prev.pos.y)); carried = true; }
+    let p = store.get("pos." + S.key, {})[f] || null, note = "";
+    if (Array.isArray(carry)) { p = carry; note = why; }
+    else if (carry && prev.pos && prev.floor && prev.floor !== f) {
+      const c = carryPos(prev.floor, prev.pos, f, prev.G);
+      if (c) { p = c.p; note = c.text; }
+      else note = p ? `到了 ${f}：位置用這層上次的位置，請確認；不對就長按正確的位置` : `到了 ${f}：請在圖上點你現在的位置`;
+    }
     S.pos = p ? { x: p[0], y: p[1] } : null;
     if (S.pos) { S.trail = [[S.pos.x, S.pos.y]]; S.leg = { from: [S.pos.x, S.pos.y], pred: [0, 0], steps: 0 }; }
     releaseImages();
     fitBox(S.G.net);
     if (S.pos) { centreOn(S.pos.x, S.pos.y, 6); setFollow(true); }
-    if (carried) { savePos(); toast(`位置按 CAD 座標帶到 ${f}，請確認；不對就長按正確的位置`, null, 6000); }
+    if (note) { savePos(); toast(note, null, 6000); }
+    if (carry && S.pos) markHere();
+    if (carry && !S.pos) setMode("setpos");
+    // navigating: the route goes on where you are on this floor (came by its stair or lift); otherwise plan again
+    if (S.target) {
+      const L = S.route?.ok && S.pos && S.G.mpu ? S.route.legs.find((q) => q.type === "walk" && q.f === f) : null;
+      if (!L || RayRoute.project(L.pts, S.pos.x, S.pos.y).d * S.G.mpu > 10) planRoute(true);
+    } else warmRoute(f);
     renderCard(); updateStat(); updateHeader(); requestDraw();
     await renderBase();
+  }
+  // your position on floor b when you go there from floor a: at the same stair or lift if you stand at one, else through
+  // the floor-to-floor matrix of the walk data; without walk data in CAD mm, when that lands on the new floor's drawing
+  // (some floors are drawn in another CAD frame)
+  function carryPos(a, pos, b, Ga) {
+    const W = S.walk;
+    if (W && window.RayRoute) {
+      const c = RayRoute.connectorAt(W, a, pos.x, pos.y, b);
+      if (c) return { p: [c.o.x, c.o.y], text: `位置設在 ${c.name}（${b}），請確認` };
+      const T = RayRoute.tf(W, a, b);
+      if (T) return { p: RayRoute.apply(T, pos.x, pos.y), text: `位置按樓層對位帶到 ${b}，請確認；不對就長按正確的位置` };
+    }
+    if (Ga?.T && S.G.T && S.G.net) {
+      const q = S.G.T.w(Ga.T.mm(pos.x, pos.y)), [x0, y0, x1, y1] = S.G.net, mx = (x1 - x0) * 0.1, my = (y1 - y0) * 0.1;
+      if (q[0] > x0 - mx && q[0] < x1 + mx && q[1] > y0 - my && q[1] < y1 + my) return { p: q, text: `位置按 CAD 座標帶到 ${b}，請確認；不對就長按正確的位置` };
+    }
+    return null;
   }
 
   // ======================================================================
@@ -571,8 +716,9 @@
       ctx.strokeStyle = "rgba(31,111,235,0.75)"; ctx.lineWidth = 3 * px; ctx.setLineDash([1 * px, 6 * px]);
       ctx.beginPath(); S.trail.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke(); ctx.setLineDash([]);
     }
-    const T = S.target && S.target.f === S.floor ? S.target : null;
-    if (T && S.pos) {
+    const T = S.target && S.target.f === S.floor ? S.target : null, RT = S.route?.ok ? S.route : null, RN = RT ? routeNow() : null;
+    if (RT) drawRoute(ctx, RT, RN, px);
+    else if (T && S.pos) {
       ctx.strokeStyle = "rgba(229,72,77,0.9)"; ctx.lineWidth = 2.5 * px; ctx.setLineDash([8 * px, 6 * px]);
       ctx.beginPath(); ctx.moveTo(S.pos.x, S.pos.y); ctx.lineTo(T.x, T.y); ctx.stroke(); ctx.setLineDash([]);
     }
@@ -605,6 +751,15 @@
       else pin(ctx, x, y, col);
       if (L.label && k >= 3) lab.push({ t: shortName(t.label), x, y: y - 12, c: "#6b21a8", p: 2 });
     }
+    // the stairs and lifts of the route on this floor
+    if (RT) for (const L of RT.legs) {
+      if (L.type === "walk") continue;
+      const out = L.from === S.floor, inn = L.to === S.floor;
+      if (!out && !inn) continue;
+      const [x, y] = toScreen(...(out ? L.at : L.arrive));
+      connGlyph(ctx, x, y, L.type, out);
+      lab.push({ t: out ? `${L.name} ${L.up ? "↑" : "↓"} ${L.to}` : `${L.name}（由 ${L.from}）`, x, y, c: "#1d4ed8", p: 9, off: 16, force: out });
+    }
     // selected item and target: a ring and the full name
     for (const [it, col] of [[S.sel?.f === S.floor ? S.sel : null, "#1f6feb"], [T, "#e5484d"]]) {
       if (!it) continue;
@@ -617,6 +772,43 @@
     drawScale(ctx);
     const now = performance.now();
     if (now - S.guideT > 200) { S.guideT = now; updateGuide(); }
+  }
+  // the route on this floor: from where you are on it to its end; dashed where it crosses a wall of the drawing (no door
+  // shown there); a thin dashed line from you to the route when you are off it
+  function drawRoute(ctx, R, RN, px) {
+    for (const L of R.legs) {
+      if (L.type !== "walk" || L.f !== S.floor || L.pts.length < 2) continue;
+      const act = RN?.L === L, pts = act ? [RN.pt, ...L.pts.slice(RN.seg + 1)] : L.pts, wall = act ? L.wall.slice(RN.seg) : L.wall;
+      ctx.beginPath(); pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.strokeStyle = "rgba(255,255,255,0.95)"; ctx.lineWidth = 9 * px; ctx.stroke();
+      ctx.strokeStyle = act ? "#1f6feb" : "rgba(31,111,235,0.55)"; ctx.lineWidth = 5 * px;
+      let i = 1;
+      while (i < pts.length) {
+        const dash = !!wall[i - 1];
+        ctx.setLineDash(dash ? [5 * px, 7 * px] : []);
+        ctx.beginPath(); ctx.moveTo(pts[i - 1][0], pts[i - 1][1]);
+        while (i < pts.length && !!wall[i - 1] === dash) { ctx.lineTo(pts[i][0], pts[i][1]); i++; }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+    if (RN?.L && S.pos && RN.off > 1.5) {
+      ctx.strokeStyle = "rgba(31,111,235,0.8)"; ctx.lineWidth = 2 * px; ctx.setLineDash([3 * px, 5 * px]);
+      ctx.beginPath(); ctx.moveTo(S.pos.x, S.pos.y); ctx.lineTo(RN.pt[0], RN.pt[1]); ctx.stroke(); ctx.setLineDash([]);
+    }
+  }
+  // a stair (steps) or a lift (up and down arrows) in a blue square; lighter where you arrive
+  function connGlyph(ctx, x, y, kind, strong) {
+    roundRect(ctx, x - 11, y - 11, 22, 22, 5);
+    ctx.fillStyle = strong ? "#1d4ed8" : "#93b4f5"; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = "#fff"; ctx.stroke();
+    ctx.strokeStyle = ctx.fillStyle = "#fff"; ctx.lineWidth = 1.8; ctx.lineJoin = "round";
+    if (kind === "lift") {
+      ctx.beginPath(); ctx.moveTo(x, y - 8); ctx.lineTo(x + 5, y - 2); ctx.lineTo(x - 5, y - 2); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(x, y + 8); ctx.lineTo(x + 5, y + 2); ctx.lineTo(x - 5, y + 2); ctx.closePath(); ctx.fill();
+    } else {
+      ctx.beginPath(); ctx.moveTo(x - 7, y + 6); ctx.lineTo(x - 3, y + 6); ctx.lineTo(x - 3, y + 2); ctx.lineTo(x + 1, y + 2);
+      ctx.lineTo(x + 1, y - 2); ctx.lineTo(x + 5, y - 2); ctx.lineTo(x + 5, y - 6); ctx.lineTo(x + 7, y - 6); ctx.stroke();
+    }
   }
   function drawMe(ctx) {
     if (!S.pos) return;
@@ -649,6 +841,7 @@
   // ======================================================================
   // position, steps and heading
   // ======================================================================
+  function markHere() { if (S.key && S.floor && S.pos && S.hereF !== S.floor) { S.hereF = S.floor; store.set("here." + S.key, S.floor); } }
   function savePos() {
     if (!S.key || !S.floor) return;
     const P = store.get("pos." + S.key, {});
@@ -659,7 +852,8 @@
     const before = { pos: S.pos && { ...S.pos }, trail: S.trail.slice(), leg: S.leg && { ...S.leg, from: [...S.leg.from], pred: [...S.leg.pred] } };
     const sug = learn(x, y);
     S.pos = { x, y }; S.trail = [[x, y]]; S.leg = { from: [x, y], pred: [0, 0], steps: 0 }; S.arrived = false;
-    savePos(); setFollow(true); updateStat(); requestDraw();
+    savePos(); markHere(); setFollow(true); updateStat(); requestDraw();
+    if (S.target) planRoute(true);
     if (sug) suggest(sug);
     else toast(text, undoable && before.pos ? { label: "復原", fn: () => { S.pos = before.pos; S.trail = before.trail; S.leg = before.leg; savePos(); updateStat(); requestDraw(); } } : null);
   }
@@ -693,9 +887,10 @@
       S.pos = { x: S.pos.x + dx, y: S.pos.y + dy };
       S.walked += CFG.step;
       if (S.leg) { S.leg.pred[0] += dx; S.leg.pred[1] += dy; S.leg.steps++; }
+      if (CFG.route.snap) pullToRoute(h);
       S.trail.push([S.pos.x, S.pos.y]);
       if (S.trail.length > 3000) S.trail.splice(0, S.trail.length - 3000);
-      savePos(); requestDraw();
+      savePos(); markHere(); checkRoute(); requestDraw();
     }
     updateStat();
   }
@@ -1007,19 +1202,64 @@
         <div class="sub" id="gLine"></div>
         <div class="btns"><button data-act="here">我在這裏</button><button class="primary" data-act="go">導航到這裏</button></div>`;
     } else if (T) {
+      const R = S.route, RN = R?.ok ? routeNow() : null, next = RN?.next;
+      const btns = R?.ok
+        ? (next ? `<button class="primary" data-act="transfer">已到 ${esc(next.to)}</button>` : "") + `<button data-act="replan">重新計算路線</button>`
+        : T.f !== S.floor ? `<button class="primary" data-act="floor">到 ${esc(T.f)}</button>` : "";
       el.innerHTML = `<button class="x" data-act="stop" aria-label="停止導航">✕</button>
         <div class="guide"><svg viewBox="-12 -12 24 24" id="gArrow"><path d="M0-11L8 9 0 4.5-8 9Z" fill="#3d8bfd"/></svg>
         <div><b id="gDist">–</b><div class="sub" id="gDir"></div></div></div>
-        ${T.f !== S.floor ? `<div class="btns"><button class="primary" data-act="floor">到 ${esc(T.f)}</button></div>` : ""}`;
+        ${R?.ok ? `<ol class="steps" id="gSteps">${stepsHtml(R, T)}</ol><div class="sub">${routeSum(R)}</div>`
+          : R ? `<div class="sub warn">${esc(R.why)}；顯示直線方向。</div>` : !S.walk ? "" : !S.pos ? `<div class="sub warn">設定你的位置後會計算路線</div>` : ""}
+        ${btns ? `<div class="btns">${btns}</div>` : ""}`;
     }
     el.hidden = !it && !T;
     S.guideT = 0;
     layoutSheet();
     updateGuide();
   }
+  function stepsHtml(R, T) {
+    return R.legs.map((L, i) => {
+      if (L.type === "walk") {
+        const to = esc(L.to.kind === "goal" ? shortName(T.label || "目標") : L.to.name);
+        return `<li data-leg="${i}">${esc(L.f)}：${L.m < 1.5 ? "在 " + to + " 旁" : `步行 ${fmtM(L.m)} 到 ${to}`}</li>`;
+      }
+      return `<li data-leg="${i}">${L.type === "lift" ? "搭" : "經"}${esc(L.name)}${L.up ? "上" : "落"}到 <b>${esc(L.to)}</b></li>`;
+    }).join("");
+  }
+  function routeSum(R) {
+    const st = R.legs.filter((L) => L.type === "stair").reduce((a, L) => a + L.levels, 0), lf = R.legs.filter((L) => L.type === "lift").length;
+    const wall = R.legs.some((L) => L.type === "walk" && L.wall.some(Boolean));
+    return `共步行 ${fmtM(R.walk_m)}${st ? ` · 樓梯 ${st} 層` : ""}${lf ? ` · 電梯 ${lf} 程` : ""}${wall ? " · 虛線：圖上看不到門口的地方" : ""}`;
+  }
+  // the route from where you are: the arrow points 6 m ahead along it; at its stair or lift, a prompt for the next floor
+  function guideRoute() {
+    const dist = $("#gDist"), dir = $("#gDir"), arrow = $("#gArrow"), RN = routeNow();
+    if (!dist) return;
+    if (!RN || RN.li < 0) {
+      dist.textContent = "–"; dir.textContent = `路線不經 ${S.floor}，按「重新計算路線」`; if (arrow) arrow.style.opacity = 0.3;
+      return;
+    }
+    const { L, next } = RN, mpu = S.G.mpu, brg = norm360(Math.atan2(RN.ahead[0] - S.pos.x, -(RN.ahead[1] - S.pos.y)) / D2R);
+    const words = S.heading != null ? relWords(norm180(brg - S.heading)) : "";
+    const end = next ? `${next.name}（${next.up ? "上" : "落"} ${next.to}）` : shortName(S.target.label || "目標");
+    dist.textContent = fmtM(RN.left);
+    dir.textContent = (words ? "往" + words + " · " : "") + "到 " + end + (RN.off > 6 ? " · 你不在路線上" : "");
+    if (arrow) { arrow.style.opacity = 1; arrow.style.transform = `rotate(${brg + S.view.r / D2R}deg)`; }
+    for (const li of document.querySelectorAll("#gSteps li")) li.classList.toggle("now", +li.dataset.leg === RN.li);
+    if (next) {
+      const near = RN.left < 5 || Math.hypot(S.pos.x - next.at[0], S.pos.y - next.at[1]) * mpu < 5;
+      if (near && !S.prompted[RN.li]) {
+        S.prompted[RN.li] = true; navigator.vibrate?.(60);
+        banner(`到了 ${next.name}：${next.type === "lift" ? "搭電梯" : "行樓梯"}${next.up ? "上" : "落"}到 ${next.to}，到了按「已到 ${next.to}」。`,
+          [[`已到 ${next.to}`, () => takeTransfer()], ["稍後", () => banner(null)]]);
+      }
+    } else if (RN.left < 2 && !S.arrived) { S.arrived = true; navigator.vibrate?.([80, 60, 80]); toast("已到達 " + shortName(S.target.label || "目標")); }
+  }
   function updateGuide() {
     const t = S.sel || S.target;
     if (!t) return;
+    if (!S.sel && S.route?.ok && S.pos) return guideRoute();
     const line = $("#gLine"), dist = $("#gDist"), dir = $("#gDir"), arrow = $("#gArrow");
     const say = (main, more) => { if (line) line.textContent = more ? main + " · " + more : main; if (dist) dist.textContent = main; if (dir) dir.textContent = more || ""; };
     if (t.f !== S.floor) { say("目標在 " + t.f, shortName(t.label)); if (arrow) arrow.style.opacity = 0.3; return; }
@@ -1037,12 +1277,90 @@
     if (!b) return;
     const a = b.dataset.act, it = S.sel;
     if (a === "close") S.sel = null;
-    else if (a === "stop") S.target = null;
-    else if (a === "go" && it) { S.target = it; S.sel = null; S.arrived = false; if (!S.pos) toast("先設定你的位置，才會顯示距離和方向"); else setFollow(true); }
+    else if (a === "stop") { S.target = null; S.route = null; banner(null); }
+    else if (a === "go" && it) {
+      S.target = it; S.sel = null; S.arrived = false; S.route = null; banner(null);
+      // looking at another floor than the one you are on: back to yours, the route starts where you are
+      const hf = S.hereF;
+      if (hf && hf !== S.floor && S.pack.catalog[hf] && store.get("pos." + S.key, {})[hf]) { await openFloor(hf); toast(`由你所在的 ${hf} 出發`); }
+      if (!S.pos) toast("先設定你的位置，才會顯示路線、距離和方向"); else { setFollow(true); if (S.walk) await startRoute(); }
+    }
+    else if (a === "transfer") { await takeTransfer(); return; }
+    else if (a === "replan") { await startRoute(); return; }
     else if (a === "here" && it) { S.sel = null; setPosition(it.x, it.y, `位置已設在 ${shortName(it.label || "這裏")}`, true); }
     else if (a === "floor" && S.target) { await openFloor(S.target.f, true); }
     renderCard(); requestDraw();
   });
+
+  // ---------- route (route.js; planned in a worker so the map keeps moving, on this thread if there is none) ----------
+  let RW = null, rwSeq = 0, planSeq = 0;
+  const rwWait = new Map(), routeOpt = () => ({ sz: !!CFG.route.sz, noStairs: !!CFG.route.noStairs });
+  function routeWorker() {
+    if (RW !== null) return RW;
+    try {
+      RW = new Worker("route.js");
+      RW.onmessage = (e) => { const f = rwWait.get(e.data?.id); if (f) { rwWait.delete(e.data.id); f(e.data.r); } };
+      RW.onerror = (e) => { e.preventDefault?.(); RW = false; for (const f of rwWait.values()) f(null); rwWait.clear(); };
+      if (S.walk) RW.postMessage({ walk: S.walk });
+    } catch (e) { RW = false; }
+    return RW;
+  }
+  function walkToWorker() { if (S.walk && RW) RW.postMessage({ walk: S.walk }); }
+  function warmRoute(f) { if (S.walk && routeWorker()) RW.postMessage({ warm: f, opt: routeOpt() }); }
+  function planAsync(start, goal, opt) {
+    const here = () => { try { return RayRoute.plan(S.walk, start, goal, opt); } catch (e) { return { ok: false, why: "路線計算出錯（" + (e.message || e) + "）" }; } };
+    const w = routeWorker();
+    if (!w) return new Promise((ok) => setTimeout(() => ok(here()), 30));
+    return new Promise((ok) => { const id = ++rwSeq; rwWait.set(id, (r) => ok(r || here())); w.postMessage({ id, plan: { start, goal, opt } }); });
+  }
+  // a route from where you are to the target; the old one stays on screen until the new one is ready
+  async function planRoute(quiet) {
+    const seq = ++planSeq, T = S.target;
+    S.offN = 0;
+    if (!T || !S.pos || !S.walk || !window.RayRoute) { S.route = null; renderCard(); requestDraw(); return; }
+    const r = await planAsync({ f: S.floor, x: S.pos.x, y: S.pos.y }, { f: T.f, x: T.x, y: T.y }, routeOpt());
+    if (seq !== planSeq || S.target !== T) return;
+    S.route = r; S.routeT = performance.now(); S.prompted = {};
+    if (!r.ok && !quiet) toast(r.why + "；顯示直線方向。", null, 6000);
+    renderCard(); requestDraw();
+  }
+  async function startRoute() { busy("計算路線…"); try { await planRoute(); } finally { hideBusy(); } }
+  // where you are on the route: its walking part on this floor, how far along, how far off, the point 6 m ahead
+  function routeNow() {
+    const R = S.route;
+    if (!R?.ok || !S.pos || !S.G?.mpu) return null;
+    const li = R.legs.findIndex((L) => L.type === "walk" && L.f === S.floor);
+    if (li < 0) return { li: -1 };
+    const L = R.legs[li], pr = RayRoute.project(L.pts, S.pos.x, S.pos.y), mpu = S.G.mpu;
+    return { li, L, next: R.legs[li + 1] || null, off: pr.d * mpu, left: Math.max(0, (L.len - pr.s) * mpu), pt: pr.pt, seg: pr.seg,
+      ahead: RayRoute.along(L.pts, Math.min(L.len, pr.s + 6 / mpu)).pt };
+  }
+  // walking along the route: pull the dot a little onto it each step (the compass drifts sideways), but not when you
+  // walk across it or away from it
+  function pullToRoute(h) {
+    const RN = routeNow();
+    if (!RN?.L || RN.off > 4 || RN.off < 0.05) return;
+    const a = RN.L.pts[RN.seg], b = RN.L.pts[RN.seg + 1] || a, dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy);
+    if (!l || Math.abs((Math.sin(h) * dx - Math.cos(h) * dy) / l) < Math.cos(35 * D2R)) return;
+    S.pos = { x: S.pos.x + (RN.pt[0] - S.pos.x) * 0.35, y: S.pos.y + (RN.pt[1] - S.pos.y) * 0.35 };
+  }
+  // far off the route for a few steps: plan again from here
+  function checkRoute() {
+    const RN = S.route?.ok && S.target ? routeNow() : null;
+    if (!RN?.L) return;
+    if (RN.off <= 8) { S.offN = 0; return; }
+    if (++S.offN >= 4 && performance.now() - S.routeT > 5000) {
+      S.routeT = performance.now();
+      planRoute(true).then(() => { if (S.route?.ok) toast("你離開了路線，已按你現在的位置重新計算"); });
+    }
+  }
+  // at the stair or lift: on to the next floor, your position at the same stair or lift there
+  async function takeTransfer() {
+    banner(null);
+    const next = routeNow()?.next;
+    if (!next || next.type === "walk") return;
+    await openFloor(next.to, next.arrive, `位置設在 ${next.name}（${next.to}）`);
+  }
 
   // search: names on every floor
   function searchIndex() {
@@ -1106,6 +1424,8 @@
   // menu
   function syncMenu() {
     for (const c of document.querySelectorAll("[data-layer]")) c.checked = !!CFG.layers[c.dataset.layer];
+    for (const c of document.querySelectorAll("[data-route]")) c.checked = !!CFG.route[c.dataset.route];
+    $("#routeNote").textContent = S.walk ? `路線資料：${Object.keys(S.walk.floors || {}).length} 層（${S.walk.built || ""}）` : "這個專案沒有路線資料：導航只顯示直線方向。";
     $("#stepLen").value = CFG.step; $("#stepVal").textContent = CFG.step.toFixed(2) + " m";
     for (const b of document.querySelectorAll("[data-sens]")) b.classList.toggle("on", b.dataset.sens === CFG.sens);
     for (const b of document.querySelectorAll("[data-src]")) b.classList.toggle("on", b.dataset.src === CFG.source);
@@ -1121,14 +1441,56 @@
   for (const b of document.querySelectorAll("[data-sens]")) b.onclick = () => { CFG.sens = b.dataset.sens; saveCfg(); syncMenu(); };
   for (const b of document.querySelectorAll("[data-src]")) b.onclick = () => { CFG.source = b.dataset.src; saveCfg(); syncMenu(); SEN.hv = null; headingChanged(); updateStat(); };
   $("#clearTrail").onclick = () => { S.trail = S.pos ? [[S.pos.x, S.pos.y]] : []; closeMenu(); requestDraw(); };
+  for (const c of document.querySelectorAll("[data-route]")) c.onchange = () => {
+    CFG.route[c.dataset.route] = c.checked; saveCfg();
+    if (S.target && c.dataset.route !== "snap") planRoute();
+  };
   $("#file").onchange = (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) openFile(f); };
   for (const id of ["#openBtn", "#wOpen"]) $(id).onclick = () => $("#file").click();
   for (const id of ["#demoBtn", "#wDemo"]) $(id).onclick = () => openDemo();
   $("#forgetBtn").onclick = async () => {
-    if (!confirm("從這部手機移除已存的專案資料（樓層、底圖和位置）？")) return;
+    if (!confirm("從這部手機移除已存的專案資料（樓層、底圖、位置和密碼）？")) return;
     try { await idbDel("pack"); } catch (e) {}
-    try { for (const k of Object.keys(localStorage)) if (/^raytool-gps\.(pos|floor|off)\./.test(k)) localStorage.removeItem(k); } catch (e) {}
+    try { for (const k of Object.keys(localStorage)) if (/^raytool-gps\.((pos|floor|off|here)\.|sitepw$)/.test(k)) localStorage.removeItem(k); } catch (e) {}
     location.reload();
+  };
+  // the project on the site (password)
+  let siteInfo = null;
+  function gotSite(info) {
+    siteInfo = info;
+    $("#siteBox").hidden = !info; $("#siteBtn").hidden = !info;
+    $("#wOpen").classList.toggle("primary", !info);
+    if (info) $("#siteNote").textContent = `第一次下載約 ${siteMB(info)} MB（建議用 Wi-Fi）。資料經過加密，只在這部手機上解密和保存。`;
+    if (info && S.site && info.version !== S.site.version)
+      toast(`網上有新版本的專案資料（約 ${siteMB(info)} MB）`, { label: "更新", fn: () => updateSite(info) }, 15000);
+  }
+  function showWelcome(closable, msg) {
+    closeMenu();
+    $("#wClose").hidden = !(closable && S.pack);
+    $("#pwMsg").textContent = msg || "";
+    $("#welcome").hidden = false;
+    if (!siteInfo) getSite().then(gotSite);
+  }
+  // not case sensitive; spaces and dashes do not count (as gps-site-pack.cjs)
+  const normPw = (s) => String(s || "").normalize("NFC").toLowerCase().replace(/[\s-]+/g, "");
+  $("#siteBox").onsubmit = async (e) => {
+    e.preventDefault();
+    const pw = normPw($("#pw").value);
+    if (!pw) { $("#pwMsg").textContent = "請輸入密碼"; return; }
+    $("#pwMsg").textContent = "";
+    $("#pw").blur();
+    const r = await loadSite(pw, siteInfo);
+    if (r === "pw") { $("#pwMsg").textContent = "密碼不正確，請再試一次。"; $("#pw").select?.(); }
+    else if (r) $("#pw").value = "";
+  };
+  $("#wClose").onclick = () => { $("#welcome").hidden = true; };
+  $("#siteBtn").onclick = async () => {
+    closeMenu();
+    const pw = store.get("sitepw", "");
+    if (!pw || !siteInfo) return showWelcome(true);
+    if (!confirm(`下載最新的專案資料（約 ${siteMB(siteInfo)} MB）？`)) return;
+    const r = await loadSite(pw, siteInfo);
+    if (r === "pw") showWelcome(true, "密碼已更改，請輸入新的密碼。");
   };
   $("#floor").onchange = (e) => openFloor(e.target.value, true);
 
@@ -1173,12 +1535,14 @@
   (async function start() {
     resize(); syncMenu(); updateStat(); updateTrack(); setRotMode("plan"); updateHeader();
     registerSW();
+    const site = getSite();
     let rec = null;
     try { rec = await idbGet("pack"); } catch (e) {}
     if (rec?.catalog) {
-      try { await usePack(rec, false); return; } catch (e) { console.warn(e); }
+      try { await usePack(rec, false); site.then(gotSite); return; } catch (e) { console.warn(e); }
     }
-    $("#welcome").hidden = false;
+    showWelcome(false);
+    site.then(gotSite);
   })();
-  window.RayGPS = { S, CFG, toWorld, toScreen, forward, parsePack, onStep, setPosition, turn };
+  window.RayGPS = { S, CFG, toWorld, toScreen, forward, parsePack, onStep, setPosition, turn, openFloor, planRoute, routeNow, takeTransfer, requestDraw };
 })();

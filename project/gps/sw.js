@@ -1,9 +1,10 @@
 /* RayTool 定位: offline copy of the page (user 2026-12-07: 手機上可以 run 到 — in a building with no signal too).
    Network first, so a new version is used as soon as there is a connection; the cached copy when there is none.
    Only the GPS page's own files and pdf.js are handled; every other request (the Layout tool) goes to the network as usual.
-   The project data is not here: the page keeps it in IndexedDB. */
-const CACHE = "raytool-gps-v1";
-const CORE = ["./", "./index.html", "./gps.js", "./manifest.webmanifest", "./icon-192.png", "../vendor/pdf.min.js", "../vendor/pdf.worker.min.js"];
+   The project data is not here: the page keeps it in IndexedDB (the encrypted copy on the site, ../../gps/, is outside this
+   folder and goes to the network). */
+const CACHE = "raytool-gps-v2";
+const CORE = ["./", "./index.html", "./gps.js", "./route.js", "./manifest.webmanifest", "./icon-192.png", "../vendor/pdf.min.js", "../vendor/pdf.worker.min.js"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(CORE)).then(() => self.skipWaiting()));
 });
