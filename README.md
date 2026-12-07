@@ -15,6 +15,12 @@ address) in Chrome or Edge.
   the cable to add one).
 - Work is kept in the browser; use **儲存樓層 JSON** / **儲存全專案** to keep a file.
 
+## On a phone: RayTool 定位
+
+Open `gps/` (this repository's GitHub Pages address + `/gps/`) on the phone and load a `.raytool` project file (or tap
+示範 for the demo). Tap 設定位置 and then where you stand, 開始定位, 校準方向 (tap a point straight ahead), and walk: the dot
+moves with your steps and the compass. Long-press the map to correct your position. The project file stays on the phone.
+
 ## Notes
 
 - This package holds the tool only. No project data, drawings or results are included.

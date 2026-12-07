@@ -1,0 +1,15 @@
+{
+  "name": "RayTool 定位",
+  "short_name": "RayTool 定位",
+  "description": "在手機上看樓層 Layout，設定位置，走路時跟着移動。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f1b2a",
+  "theme_color": "#0f1b2a",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

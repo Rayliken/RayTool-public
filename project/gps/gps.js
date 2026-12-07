@@ -1,0 +1,1184 @@
+/* RayTool 定位 — the floor layout on a phone, with "where am I" (user 2026-12-07: 基於現在的 layout 搞一個 gps 系統，
+   手機上使用：可以設定我現在的點位，然後基於現在點位行動、旋轉).
+   Indoors there is no satellite fix, so the position is dead reckoning from a point the user sets:
+     - 設定位置: tap where you stand (or long-press anywhere, or 「我在這裏」 on an antenna / TestPoint card);
+     - each step the motion sensor detects moves the dot one step length the way the phone faces;
+     - the facing direction is the orientation sensor plus an offset found with 校準方向 (face something you can see,
+       tap it on the plan); a later position fix offers to correct that offset and the step length.
+   Two fingers zoom and turn the map; the compass button switches plan-up / heading-up (the map turns with you).
+   Data: a .raytool project pack (the same file as 檔案 › 開啟全專案 in the Layout tool) or one floor JSON. It is read on
+   the phone only and kept in this browser (IndexedDB) for offline use; nothing is uploaded.
+   Coordinates are the floor model's (node x / y). The CAD underlay is placed with meta.cad_pdf_registration.pdf_to_canvas
+   (as rf-tool.js paintVisiblePDF), TestPoints come from CAD mm with meta.coordinate_transform (as rf-scene.js), and
+   metres per unit is meta.scale. */
+(() => {
+  "use strict";
+  const $ = (s) => document.querySelector(s);
+  const D2R = Math.PI / 180;
+  const norm360 = (a) => ((a % 360) + 360) % 360;
+  const norm180 = (a) => { a = norm360(a); return a > 180 ? a - 360 : a; };
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const DPR = () => Math.min(window.devicePixelRatio || 1, 3);
+  const fmtM = (m) => (m < 10 ? m.toFixed(1) : String(Math.round(m))) + " m";
+  const tick = () => new Promise((r) => setTimeout(r, 40));
+  if (window.pdfjsLib) pdfjsLib.GlobalWorkerOptions.workerSrc = "../vendor/pdf.worker.min.js";
+
+  const CABLE = { COX12: { color: "#5364bc", name: '1/2" coax' }, COX114: { color: "#c23e40", name: '1-1/4" coax' }, LCK: { color: "#16834a", name: "漏纜" } };
+  const KIND = { antenna: "天線", device: "元件", source: "訊號源", termination: "終端", tp: "TestPoint", stair: "樓梯讀數", room: "房間", edge: "電纜" };
+  const DEV = { DC6: "6 dB Coupler", DC10: "10 dB Coupler", DC15: "15 dB Coupler", SPL2: "2-way Splitter", SPL3: "3-way Splitter", SPL4: "4-way Splitter", POI: "POI" };
+  const BANDS = ["400", "800", "1795", "1910"];
+  const FLOORS = ["B4", "B3", "B2", "B1", "LG", "L1", "L1M", "L2", "L3", "L3M", "L4", "L4M1", "L4M2", "L5", "L5M1", "L5M2"];
+  const rank = (f) => (FLOORS.includes(f) ? FLOORS.indexOf(f) : FLOORS.length);
+
+  // ---------- settings kept on this phone ----------
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem("raytool-gps." + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem("raytool-gps." + k, JSON.stringify(v)); } catch (e) {} },
+  };
+  const LAYERS = { under: 1, cable: 1, ant: 1, dev: 1, tp: 1, label: 1, trail: 1 };
+  const CFG = Object.assign({ step: 0.7, sens: "mid", source: "compass" }, store.get("cfg", {}));
+  CFG.layers = Object.assign({}, LAYERS, CFG.layers);
+  const saveCfg = () => store.set("cfg", CFG);
+  const SENS = { low: 1.7, mid: 1.15, high: 0.75 }; // m/s² above the running mean that counts as a step
+
+  // ---------- state ----------
+  const S = {
+    pack: null, key: "", cached: false, floor: "", M: null, G: null, idx: null, results: [],
+    pdf: null, page: null, base: null, detail: null, baseTask: null,
+    view: { cx: 0, cy: 0, z: 1, r: 0 }, fitZ: 1, rotMode: "plan", rotTo: null, follow: false,
+    pos: null, trail: [], leg: null, tracking: false, steps: 0, walked: 0,
+    heading: null, manualHeading: null, off: { compass: null, gyro: null },
+    mode: "", sel: null, target: null, arrived: false, guideT: 0,
+  };
+  let W = innerWidth, H = innerHeight, AY = H / 2, SHEET_TOP = H;
+
+  // ======================================================================
+  // data: .raytool pack or one floor JSON
+  // ======================================================================
+  function lastIndexOfBytes(buf, str) {
+    const pat = new TextEncoder().encode(str), n = pat.length;
+    let i = buf.length - n;
+    while (i >= 0) {
+      i = buf.lastIndexOf(pat[0], i);
+      if (i < 0) return -1;
+      let k = 1;
+      while (k < n && buf[i + k] === pat[k]) k++;
+      if (k === n) return i;
+      i--;
+    }
+    return -1;
+  }
+  const B64 = (() => {
+    const t = new Uint8Array(256).fill(255), a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (let i = 0; i < 64; i++) t[a.charCodeAt(i)] = i;
+    t[45] = 62; t[95] = 63; // - _ (URL-safe)
+    return t;
+  })();
+  // base64 bytes src[s, e) -> bytes, without making a JS string of them
+  function decode64(src, s, e) {
+    while (e > s && src[e - 1] === 61) e--;
+    const n = e - s, out = new Uint8Array((n * 3) >> 2);
+    let o = 0, i = s, bad = 0;
+    for (const e4 = s + (n & ~3); i < e4; i += 4) {
+      const a = B64[src[i]], b = B64[src[i + 1]], c = B64[src[i + 2]], d = B64[src[i + 3]];
+      bad |= a | b | c | d;
+      out[o++] = (a << 2) | (b >> 4); out[o++] = ((b & 15) << 4) | (c >> 2); out[o++] = ((c & 3) << 6) | d;
+    }
+    const r = e - i;
+    if (r >= 2) {
+      const a = B64[src[i]], b = B64[src[i + 1]];
+      bad |= a | b; out[o++] = (a << 2) | (b >> 4);
+      if (r === 3) { const c = B64[src[i + 2]]; bad |= c; out[o++] = ((b & 15) << 4) | (c >> 2); }
+    }
+    if (bad & 128) throw Error("底圖資料損壞");
+    return o === out.length ? out : out.slice(0, o);
+  }
+  const fromB64 = (s) => { const raw = atob(s), out = new Uint8Array(raw.length); for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i); return out; };
+  const isPDF = (b) => b && b.length > 4 && b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46;
+
+  // A pack with drawings is ~80 MB of JSON, most of it the base64 PDF. The PDF strings are cut out of the bytes and decoded
+  // straight to binary, and only the rest (the floor models) goes through JSON.parse, so a phone never holds the drawings
+  // as giant strings. Anything unexpected falls back to a plain JSON.parse of the whole file.
+  function parsePack(buf, fileName) {
+    const td = new TextDecoder();
+    let p = null, pdf = null, clean = null;
+    try {
+      const cuts = [];
+      for (const key of ['"base64":"', '"clean_base64":"']) {
+        const i = lastIndexOfBytes(buf, key);
+        if (i >= 0) { const s = i + key.length, e = buf.indexOf(34, s); if (e >= s) cuts.push({ key, s, e }); }
+      }
+      cuts.sort((a, b) => a.s - b.s);
+      if (cuts.length) {
+        let text = "", at = 0;
+        for (const c of cuts) { text += td.decode(buf.subarray(at, c.s)); at = c.e; }
+        text += td.decode(buf.subarray(at));
+        const q = JSON.parse(text);
+        if (q?.underlay && q.underlay.base64 === "") {
+          for (const c of cuts) {
+            if (c.key === '"base64":"') pdf = decode64(buf, c.s, c.e);
+            else if (q.underlay.clean_base64 === "") clean = decode64(buf, c.s, c.e);
+          }
+          p = q;
+        }
+      }
+    } catch (e) { p = null; pdf = clean = null; }
+    if (!p) {
+      try { p = JSON.parse(td.decode(buf)); } catch (e) { throw Error("這個檔案不是 RayTool 專案檔（.raytool）或樓層 JSON。"); }
+      if (p?.underlay?.base64) pdf = fromB64(p.underlay.base64);
+      if (p?.underlay?.clean_base64) clean = fromB64(p.underlay.clean_base64);
+    }
+    const name = String(fileName || "").replace(/\.(raytool|json)$/i, "");
+    if (p && !p.format && p.nodes && p.edges) return { name, catalog: { [p.meta?.floor || "L1"]: p }, underlay: {}, pdf: null };
+    if (p?.format !== "raytool-project-pack/1" || !p.catalog || typeof p.catalog !== "object") throw Error("這個檔案不是 RayTool 專案檔（.raytool）或樓層 JSON。");
+    for (const [f, m] of Object.entries(p.catalog)) if (!m?.nodes || !m?.edges) throw Error(`樓層 ${f} 不完整`);
+    if (!Object.keys(p.catalog).length) throw Error("專案檔裏沒有樓層");
+    const u = p.underlay || {}, bytes = isPDF(clean) ? clean : isPDF(pdf) ? pdf : null;
+    return { name: p.name || name, catalog: p.catalog, underlay: { file: u.file || null, pages: u.pages || null, building_only: !!u.building_only }, pdf: bytes };
+  }
+
+  // ---------- this browser's copy (offline) ----------
+  function idb() {
+    return new Promise((ok, no) => {
+      const r = indexedDB.open("RayTool-GPS", 1);
+      r.onupgradeneeded = () => r.result.createObjectStore("kv");
+      r.onsuccess = () => ok(r.result);
+      r.onerror = () => no(r.error);
+    });
+  }
+  async function idbDo(mode, fn) {
+    const db = await idb();
+    return new Promise((ok, no) => {
+      const tx = db.transaction("kv", mode), req = fn(tx.objectStore("kv"));
+      tx.oncomplete = () => { db.close(); ok(req?.result); };
+      tx.onerror = tx.onabort = () => { db.close(); no(tx.error || Error("IndexedDB")); };
+    });
+  }
+  const idbGet = (k) => idbDo("readonly", (s) => s.get(k));
+  const idbPut = (k, v) => idbDo("readwrite", (s) => s.put(v, k));
+  const idbDel = (k) => idbDo("readwrite", (s) => s.delete(k));
+
+  function keyOf(p) {
+    const s = (p.name || "") + "|" + Object.keys(p.catalog).sort().join(",");
+    let h = 5381;
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36);
+  }
+
+  async function openFile(f) {
+    closeMenu();
+    busy(`讀取 ${f.name}…`);
+    let p;
+    try {
+      const buf = new Uint8Array(await f.arrayBuffer());
+      busy("解讀專案檔…");
+      await tick();
+      p = parsePack(buf, f.name);
+    } catch (e) { hideBusy(); alert(e.message || String(e)); return; }
+    await usePack(p, true);
+  }
+  async function openDemo() {
+    closeMenu();
+    busy("載入示範專案…");
+    try {
+      const r = await fetch("demo.raytool", { cache: "no-cache" });
+      if (!r.ok) throw Error("HTTP " + r.status);
+      const p = parsePack(new Uint8Array(await r.arrayBuffer()), "demo.raytool");
+      p.name = "示範專案";
+      await usePack(p, true);
+    } catch (e) { hideBusy(); alert("示範專案載入失敗：" + (e.message || e)); }
+  }
+  async function usePack(p, fresh) {
+    try {
+      if (fresh) {
+        // stored before pdf.js takes the bytes (they move to its worker)
+        busy("存到這部手機（離線用）…");
+        try { await idbPut("pack", { v: 1, name: p.name, catalog: p.catalog, underlay: p.underlay, pdf: p.pdf, savedAt: Date.now() }); S.cached = true; }
+        catch (e) { S.cached = false; toast("未能存到這部手機（空間不足？），下次要重新開啟檔案", null, 6000); }
+      } else S.cached = true;
+      if (S.pdf) { try { await S.pdf.destroy(); } catch (e) {} S.pdf = null; }
+      releaseImages();
+      S.pack = { name: p.name || "RayTool 專案", catalog: p.catalog, underlay: p.underlay || {} };
+      S.key = keyOf(S.pack); S.idx = null; S.sel = null; S.target = null; S.floor = "";
+      S.off = { compass: store.get("off." + S.key, {}).compass ?? null, gyro: null };
+      SEN.hv = null;
+      const bytes = p.pdf instanceof Uint8Array ? p.pdf : p.pdf ? new Uint8Array(p.pdf) : null;
+      if (isPDF(bytes) && window.pdfjsLib) {
+        busy("開啟底圖…");
+        try { S.pdf = await pdfjsLib.getDocument({ data: bytes }).promise; } catch (e) { S.pdf = null; toast("底圖未能開啟：" + e.message, null, 6000); }
+      }
+      const fl = Object.keys(S.pack.catalog).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+      $("#floor").innerHTML = fl.map((f) => `<option value="${esc(f)}">${esc(f)}</option>`).join("");
+      $("#welcome").hidden = true;
+      hideBusy();
+      const last = store.get("floor." + S.key, null);
+      await openFloor(fl.includes(last) ? last : fl.includes("L1") ? "L1" : fl[0]);
+    } finally { hideBusy(); }
+  }
+
+  // ======================================================================
+  // one floor: geometry in model units
+  // ======================================================================
+  function transformOf(m) {
+    const t = m.meta?.coordinate_transform;
+    if (!t || !(t.canvas_per_mm > 0) || !t.lo || !t.hi) return null;
+    return {
+      w: (p) => [(p[0] - t.lo[0]) * t.canvas_per_mm + 100, (t.hi[1] - p[1]) * t.canvas_per_mm + 100],
+      mm: (x, y) => [(x - 100) / t.canvas_per_mm + t.lo[0], t.hi[1] - (y - 100) / t.canvas_per_mm],
+    };
+  }
+  function metresPerUnit(m) {
+    const s = Number(m.meta?.scale), t = m.meta?.coordinate_transform;
+    if (Number.isFinite(s) && s > 0) return s;
+    if (t && t.canvas_per_mm > 0) return 1 / (t.canvas_per_mm * 1000);
+    return null;
+  }
+  const shortName = (s) => {
+    s = String(s || "");
+    const m = s.match(/(ANT-[A-Z]*\d+[A-Z]?|CPL-\d+|SPL-\d+|POI-\d+|COX-\d+|LCK-[A-Z]*\d+|TP-?[A-Z]*-?\d+)$/i);
+    return m ? m[1] : s.length > 18 ? "…" + s.slice(-16) : s;
+  };
+  const okPt = (p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]);
+  function marksOf(m, T) {
+    const d = m.meta?.test_points, out = [];
+    if (!d || !T) return out;
+    (d.tps || []).forEach((tp, i) => { if (okPt(tp.mm)) { const [x, y] = T.w(tp.mm); out.push({ kind: "tp", id: "tp:" + i, label: tp.name || tp.tp || "TP", x, y, bands: tp.bands || {} }); } });
+    (d.stair_readings || []).forEach((sr, i) => { const p = okPt(sr.tip_mm) ? sr.tip_mm : sr.label_mm; if (okPt(p)) { const [x, y] = T.w(p); out.push({ kind: "stair", id: "sr:" + i, label: sr.stair_no || "Stair", x, y, bands: sr.bands || {}, text: sr.text || "" }); } });
+    (d.rooms || []).forEach((r, i) => { const p = okPt(r.tip_mm) ? r.tip_mm : r.label_mm; if (r.text && okPt(p)) { const [x, y] = T.w(p); out.push({ kind: "room", id: "room:" + i, label: r.text, x, y }); } });
+    return out;
+  }
+  function prepare(m) {
+    const T = transformOf(m), nodes = [], edges = [];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const grow = (x, y) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; };
+    for (const n of Object.values(m.nodes || {})) {
+      if (!Number.isFinite(n.x) || !Number.isFinite(n.y) || !["antenna", "device", "source", "termination"].includes(n.kind)) continue;
+      nodes.push({ kind: n.kind, id: n.id, dev: n.dev || "", label: n.label || "", short: shortName(n.label || n.id), x: n.x, y: n.y });
+      grow(n.x, n.y);
+    }
+    // sources and antennas are drawn last (on top)
+    const order = { termination: 0, device: 1, antenna: 2, source: 3 };
+    nodes.sort((a, b) => order[a.kind] - order[b.kind]);
+    for (const e of Object.values(m.edges || {})) {
+      const A = m.nodes?.[e.a], B = m.nodes?.[e.b];
+      let pts = (e.pts || []).filter(okPt).map((p) => [p[0], p[1]]);
+      if (pts.length < 2) pts = [A, B].filter((n) => n && Number.isFinite(n.x)).map((n) => [n.x, n.y]);
+      if (pts.length < 2) continue;
+      if (A && Number.isFinite(A.x)) pts[0] = [A.x, A.y];
+      if (B && Number.isFinite(B.x)) pts[pts.length - 1] = [B.x, B.y];
+      // layout_breaks: the drawing starts again at these points (rf-scene.js)
+      const segs = [];
+      let cur = [];
+      pts.forEach((p, i) => { if (i && e.layout_breaks?.includes(i)) { if (cur.length > 1) segs.push(cur); cur = []; } cur.push(p); });
+      if (cur.length > 1) segs.push(cur);
+      let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity, len = 0;
+      for (const s of segs) s.forEach((p, i) => {
+        bx0 = Math.min(bx0, p[0]); by0 = Math.min(by0, p[1]); bx1 = Math.max(bx1, p[0]); by1 = Math.max(by1, p[1]);
+        if (i) len += Math.hypot(p[0] - s[i - 1][0], p[1] - s[i - 1][1]);
+      });
+      // the point half way along (where a search result for the cable is shown)
+      let half = len / 2, mid = segs[0][0];
+      for (const s of segs) for (let i = 1; i < s.length && half >= 0; i++) {
+        const l = Math.hypot(s[i][0] - s[i - 1][0], s[i][1] - s[i - 1][1]);
+        if (half <= l) { const t = l ? half / l : 0; mid = [s[i - 1][0] + (s[i][0] - s[i - 1][0]) * t, s[i - 1][1] + (s[i][1] - s[i - 1][1]) * t]; }
+        half -= l;
+      }
+      grow(bx0, by0); grow(bx1, by1);
+      edges.push({ kind: "edge", id: e.id, label: e.label || "", cable: e.cable || "", color: CABLE[e.cable]?.color || "#8a6e55",
+        dash: !!(e.review_only && !e.review_verified), segs, box: [bx0, by0, bx1, by1], len, x: mid[0], y: mid[1] });
+    }
+    const marks = marksOf(m, T);
+    for (const t of marks) grow(t.x, t.y);
+    return { T, mpu: metresPerUnit(m), nodes, edges, marks, net: x0 <= x1 ? [x0, y0, x1, y1] : null };
+  }
+
+  function releaseImages() {
+    for (const k of ["base", "detail"]) {
+      const im = S[k]?.img;
+      if (im) { if (im.close) im.close(); else { im.width = 0; im.height = 0; } }
+      S[k] = null;
+    }
+    try { S.baseTask?.cancel(); } catch (e) {}
+    try { detailTask?.cancel(); } catch (e) {}
+    S.page = null;
+  }
+
+  async function openFloor(f, carry = false) {
+    if (!S.pack?.catalog[f]) return;
+    const prev = { floor: S.floor, pos: S.pos, G: S.G };
+    if (S.floor) savePos();
+    S.floor = f; S.M = S.pack.catalog[f]; S.G = prepare(S.M);
+    S.sel = null; S.trail = []; S.leg = null; S.arrived = false;
+    $("#floor").value = f;
+    store.set("floor." + S.key, f);
+    // the position on the new floor: carried over in CAD mm when both floors have the CAD frame (stairs, lifts),
+    // otherwise the last one kept for that floor
+    let p = store.get("pos." + S.key, {})[f] || null, carried = false;
+    if (carry && prev.pos && prev.floor && prev.floor !== f && prev.G?.T && S.G.T) { p = S.G.T.w(prev.G.T.mm(prev.pos.x, prev.pos.y)); carried = true; }
+    S.pos = p ? { x: p[0], y: p[1] } : null;
+    if (S.pos) { S.trail = [[S.pos.x, S.pos.y]]; S.leg = { from: [S.pos.x, S.pos.y], pred: [0, 0], steps: 0 }; }
+    releaseImages();
+    fitBox(S.G.net);
+    if (S.pos) { centreOn(S.pos.x, S.pos.y, 6); setFollow(true); }
+    if (carried) { savePos(); toast(`位置按 CAD 座標帶到 ${f}，請確認；不對就長按正確的位置`, null, 6000); }
+    renderCard(); updateStat(); updateHeader(); requestDraw();
+    await renderBase();
+  }
+
+  // ======================================================================
+  // CAD underlay: one image of the page, and a sharper one of the area on screen when zoomed in
+  // ======================================================================
+  const MAX_SIDE = 4096, MAX_AREA = 9e6;
+  let baseSeq = 0, detailT = 0, detailSeq = 0, detailTask = null;
+  function pageOf(f, m) {
+    const u = S.pack.underlay || {}, reg = m.meta?.cad_pdf_registration;
+    if (!reg) return null;
+    if (Number.isInteger(u.pages?.[f])) return u.pages[f];
+    if (u.file && reg.bundle_source_file && u.file !== reg.bundle_source_file) return null;
+    return Number.isInteger(reg.bundle_page_index) ? reg.bundle_page_index : null;
+  }
+  async function renderBase() {
+    const seq = ++baseSeq, f = S.floor, m = S.M, pageNo = S.pdf && m ? pageOf(f, m) : null;
+    if (!pageNo || pageNo > S.pdf.numPages) { updateHeader(); if (!S.G?.net) requestDraw(); return; }
+    S.loadingBase = true; updateHeader();
+    try {
+      const page = await S.pdf.getPage(pageNo);
+      if (seq !== baseSeq) return;
+      const vp = page.getViewport({ scale: 1 }), F = m.meta.cad_pdf_registration.pdf_to_canvas || [1, 0, 0, 1, 0, 0];
+      const cs = [[0, 0], [vp.width, 0], [0, vp.height], [vp.width, vp.height]].map(([x, y]) => [F[0] * x + F[2] * y + F[4], F[1] * x + F[3] * y + F[5]]);
+      const x0 = Math.min(...cs.map((p) => p[0])), x1 = Math.max(...cs.map((p) => p[0])), y0 = Math.min(...cs.map((p) => p[1])), y1 = Math.max(...cs.map((p) => p[1]));
+      const w = x1 - x0, h = y1 - y0, r = Math.min(MAX_SIDE / w, MAX_SIDE / h, Math.sqrt(MAX_AREA / (w * h)));
+      const cv = document.createElement("canvas");
+      cv.width = Math.max(1, Math.round(w * r)); cv.height = Math.max(1, Math.round(h * r));
+      const ctx = cv.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height);
+      const task = page.render({ canvasContext: ctx, viewport: vp, transform: [r * F[0], r * F[1], r * F[2], r * F[3], r * (F[4] - x0), r * (F[5] - y0)], background: "rgb(255,255,255)" });
+      S.baseTask = task;
+      await task.promise;
+      if (seq !== baseSeq) { cv.width = cv.height = 0; return; }
+      let img = cv;
+      try { if (window.createImageBitmap) { img = await createImageBitmap(cv); cv.width = cv.height = 0; } } catch (e) { img = cv; }
+      if (seq !== baseSeq) { if (img.close) img.close(); return; }
+      S.page = { page, F, vp };
+      S.base = { floor: f, img, x0, y0, w, h, r };
+      if (!S.G.net) fitBox([x0, y0, x1, y1]);
+      requestDraw(); scheduleDetail();
+    } catch (e) {
+      if (e?.name !== "RenderingCancelledException") toast("底圖：" + (e.message || e), null, 5000);
+    } finally { if (seq === baseSeq) { S.loadingBase = false; updateHeader(); } }
+  }
+  function scheduleDetail() { clearTimeout(detailT); detailT = setTimeout(renderDetail, 320); }
+  async function renderDetail() {
+    const b = S.base, pg = S.page;
+    if (!b || !pg || !CFG.layers.under || PT.size) return;
+    const d = DPR(), need = S.view.z * d;
+    if (need <= b.r * 1.2) { if (S.detail) { dropDetail(); requestDraw(); } return; }
+    const cs = [[0, 0], [W, 0], [0, H], [W, H]].map(([x, y]) => toWorld(x, y));
+    const vx0 = Math.min(...cs.map((p) => p[0])), vx1 = Math.max(...cs.map((p) => p[0])), vy0 = Math.min(...cs.map((p) => p[1])), vy1 = Math.max(...cs.map((p) => p[1]));
+    const D = S.detail;
+    if (D && D.floor === S.floor && D.r >= need * 0.9 && D.x0 <= Math.max(vx0, b.x0) && D.y0 <= Math.max(vy0, b.y0) && D.x0 + D.w >= Math.min(vx1, b.x0 + b.w) && D.y0 + D.h >= Math.min(vy1, b.y0 + b.h)) return;
+    // a margin round the screen, so walking a little does not need a new render
+    const limit = Math.min(MAX_AREA, W * H * d * d * 3);
+    let x0, y0, x1, y1, r;
+    for (const mg of [0.5, 0.2, 0]) {
+      const mx = (vx1 - vx0) * mg, my = (vy1 - vy0) * mg;
+      x0 = Math.max(b.x0, vx0 - mx); x1 = Math.min(b.x0 + b.w, vx1 + mx); y0 = Math.max(b.y0, vy0 - my); y1 = Math.min(b.y0 + b.h, vy1 + my);
+      if (x1 <= x0 || y1 <= y0) return;
+      r = Math.min(need, Math.sqrt(limit / ((x1 - x0) * (y1 - y0))));
+      if (r >= need * 0.85) break;
+    }
+    if (r <= b.r * 1.1) return;
+    const seq = ++detailSeq;
+    try { detailTask?.cancel(); } catch (e) {}
+    const cv = document.createElement("canvas");
+    cv.width = Math.max(1, Math.ceil((x1 - x0) * r)); cv.height = Math.max(1, Math.ceil((y1 - y0) * r));
+    const ctx = cv.getContext("2d");
+    ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, cv.width, cv.height);
+    const F = pg.F;
+    detailTask = pg.page.render({ canvasContext: ctx, viewport: pg.vp, transform: [r * F[0], r * F[1], r * F[2], r * F[3], r * (F[4] - x0), r * (F[5] - y0)], background: "rgb(255,255,255)" });
+    try { await detailTask.promise; } catch (e) { cv.width = cv.height = 0; return; }
+    if (seq !== detailSeq || S.base !== b) { cv.width = cv.height = 0; return; }
+    dropDetail();
+    S.detail = { floor: S.floor, img: cv, x0, y0, w: cv.width / r, h: cv.height / r, r };
+    requestDraw();
+  }
+  function dropDetail() { const im = S.detail?.img; if (im) { im.width = 0; im.height = 0; } S.detail = null; }
+
+  // ======================================================================
+  // view: screen = anchor + z · R(r) · (world − centre)
+  // ======================================================================
+  function toScreen(x, y) {
+    const v = S.view, c = Math.cos(v.r), s = Math.sin(v.r), dx = (x - v.cx) * v.z, dy = (y - v.cy) * v.z;
+    return [W / 2 + c * dx - s * dy, AY + s * dx + c * dy];
+  }
+  function toWorld(sx, sy) {
+    const v = S.view, c = Math.cos(v.r), s = Math.sin(v.r), dx = sx - W / 2, dy = sy - AY;
+    return [v.cx + (c * dx + s * dy) / v.z, v.cy + (-s * dx + c * dy) / v.z];
+  }
+  const ppm = () => (S.G?.mpu ? S.view.z / S.G.mpu : S.view.z); // screen px per metre
+  function clampZoom(z) {
+    const mpu = S.G?.mpu, max = mpu ? 400 * mpu : 60;
+    return clamp(z, Math.min(S.fitZ * 0.25, max), max);
+  }
+  function fitBox(b) {
+    if (!b) return;
+    const [x0, y0, x1, y1] = b, top = $("#top").getBoundingClientRect().bottom, pad = 22;
+    const w = Math.max(x1 - x0, 1), h = Math.max(y1 - y0, 1);
+    S.view.z = S.fitZ = Math.max(1e-4, Math.min((W - 2 * pad - 56) / w, (SHEET_TOP - top - 2 * pad) / h));
+    S.view.cx = (x0 + x1) / 2; S.view.cy = (y0 + y1) / 2;
+    if (S.rotMode !== "heading") { S.view.r = 0; S.rotTo = null; if (S.rotMode === "free") setRotMode("plan"); }
+    requestDraw(); scheduleDetail();
+  }
+  function centreOn(x, y, minPpm) {
+    S.view.cx = x; S.view.cy = y;
+    if (minPpm && S.G?.mpu && ppm() < minPpm) S.view.z = clampZoom(minPpm * S.G.mpu);
+    requestDraw(); scheduleDetail();
+  }
+  function zoomAt(sx, sy, k) {
+    const v = S.view, w = toWorld(sx, sy);
+    v.z = clampZoom(v.z * k);
+    if (!S.follow) {
+      const p = toScreen(w[0], w[1]), c = Math.cos(v.r), s = Math.sin(v.r), dx = p[0] - sx, dy = p[1] - sy;
+      v.cx += (c * dx + s * dy) / v.z; v.cy += (-s * dx + c * dy) / v.z;
+    }
+    requestDraw(); scheduleDetail();
+  }
+  function setFollow(on) {
+    S.follow = !!on && !!S.pos;
+    $("#followBtn").classList.toggle("on", S.follow);
+    requestDraw();
+  }
+  function setRotMode(m) {
+    S.rotMode = m;
+    if (m === "plan") S.rotTo = 0;
+    $("#rotTxt").textContent = m === "heading" ? "跟隨" : m === "free" ? "自由" : "圖紙";
+    $("#rotBtn").classList.toggle("on", m === "heading");
+    requestDraw();
+  }
+
+  // ======================================================================
+  // drawing
+  // ======================================================================
+  let raf = 0, lastNeedle = null;
+  function requestDraw() { if (!raf) raf = requestAnimationFrame(frame); }
+  function frame() {
+    raf = 0;
+    let more = false;
+    const v = S.view;
+    if (S.follow && S.pos) {
+      // heading-up: you sit lower on the screen, so more of the way ahead shows
+      const u = S.rotMode === "heading" ? (SHEET_TOP - $("#top").getBoundingClientRect().bottom) * 0.2 : 0;
+      const tx = S.pos.x - (Math.sin(v.r) * u) / v.z, ty = S.pos.y - (Math.cos(v.r) * u) / v.z, dx = tx - v.cx, dy = ty - v.cy;
+      if (Math.hypot(dx, dy) * v.z > 0.4) { v.cx += dx * 0.25; v.cy += dy * 0.25; more = true; } else { v.cx = tx; v.cy = ty; }
+    }
+    if (S.rotMode === "heading" && S.heading != null) {
+      const want = -S.heading * D2R, d = norm180((want - v.r) / D2R) * D2R;
+      if (Math.abs(d) > 0.003) { v.r += d * 0.2; more = true; } else v.r = want;
+    } else if (S.rotTo != null) {
+      const d = norm180((S.rotTo - v.r) / D2R) * D2R;
+      if (Math.abs(d) > 0.003) { v.r += d * 0.25; more = true; } else { v.r = S.rotTo; S.rotTo = null; }
+    }
+    draw();
+    const nd = Math.round(v.r / D2R);
+    if (nd !== lastNeedle) { lastNeedle = nd; $("#needle").style.transform = `rotate(${nd}deg)`; }
+    if (more) requestDraw(); else if (S.moved) { S.moved = false; scheduleDetail(); }
+    if (more) S.moved = true;
+  }
+  function viewBox(pad) {
+    const cs = [[-pad, -pad], [W + pad, -pad], [-pad, H + pad], [W + pad, H + pad]].map(([x, y]) => toWorld(x, y));
+    return [Math.min(...cs.map((p) => p[0])), Math.min(...cs.map((p) => p[1])), Math.max(...cs.map((p) => p[0])), Math.max(...cs.map((p) => p[1]))];
+  }
+  const overlaps = (a, b) => a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
+  function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+  function glyph(ctx, n, x, y, small) {
+    ctx.lineWidth = 2;
+    if (n.kind === "antenna") {
+      const col = n.dev === "Panel" ? "#2563ab" : "#bd3030", r = small ? 4.5 : 7.5;
+      ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI); ctx.fillStyle = "#fff"; ctx.fill(); ctx.strokeStyle = col; ctx.stroke();
+      if (!small) { ctx.beginPath(); ctx.moveTo(x, y - 3.8); ctx.lineTo(x + 3.4, y + 2.6); ctx.lineTo(x - 3.4, y + 2.6); ctx.closePath(); ctx.fillStyle = col; ctx.fill(); }
+    } else if (n.kind === "device") {
+      const t = /^DC/.test(n.dev) ? "C" : /^SPL/.test(n.dev) ? "S" : n.dev === "POI" ? "P" : "", s = small ? 8 : 14;
+      roundRect(ctx, x - s / 2, y - s / 2, s, s, 2.5); ctx.fillStyle = "#fff"; ctx.fill(); ctx.strokeStyle = "#2a3644"; ctx.stroke();
+      if (!small && t) { ctx.fillStyle = "#2a3644"; ctx.font = "700 9.5px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText(t, x, y + 0.5); ctx.textAlign = "left"; }
+    } else if (n.kind === "source") {
+      roundRect(ctx, x - 8, y - 8, 16, 16, 3); ctx.fillStyle = "#f2b233"; ctx.fill(); ctx.strokeStyle = "#7a5200"; ctx.stroke();
+      ctx.fillStyle = "#3d2800"; ctx.font = "800 7px system-ui, sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle"; ctx.fillText("ORU", x, y + 0.5); ctx.textAlign = "left";
+    } else if (n.kind === "termination") {
+      ctx.beginPath(); ctx.arc(x, y, 2.6, 0, 2 * Math.PI); ctx.fillStyle = "#6b7280"; ctx.fill();
+    }
+  }
+  function pin(ctx, x, y, col) {
+    ctx.beginPath(); ctx.moveTo(x, y);
+    ctx.bezierCurveTo(x - 7.5, y - 9, x - 7.5, y - 19, x, y - 19); ctx.bezierCurveTo(x + 7.5, y - 19, x + 7.5, y - 9, x, y);
+    ctx.fillStyle = col; ctx.fill(); ctx.lineWidth = 1.3; ctx.strokeStyle = "#5c4500"; ctx.stroke();
+    ctx.beginPath(); ctx.arc(x, y - 12.5, 2.6, 0, 2 * Math.PI); ctx.fillStyle = "#fff"; ctx.fill();
+  }
+  const widths = new Map();
+  function placeLabels(ctx, list) {
+    ctx.font = "650 12.5px system-ui, -apple-system, sans-serif"; ctx.textBaseline = "middle"; ctx.lineJoin = "round"; ctx.textAlign = "left";
+    const placed = [], h = 15;
+    list.sort((a, b) => b.p - a.p);
+    for (const L of list) {
+      let w = widths.get(L.t);
+      if (w == null) { w = ctx.measureText(L.t).width + 2; widths.set(L.t, w); }
+      const o = L.off ?? 11, opts = L.off === 0 ? [[L.x - w / 2, L.y - h / 2]] : [[L.x + o, L.y - h / 2], [L.x - o - w, L.y - h / 2], [L.x - w / 2, L.y - o - h], [L.x - w / 2, L.y + o]];
+      for (const [x, y] of opts) {
+        const r = [x, y, x + w, y + h];
+        if (!L.force && placed.some((q) => r[0] < q[2] && r[2] > q[0] && r[1] < q[3] && r[3] > q[1])) continue;
+        placed.push(r);
+        ctx.strokeStyle = "rgba(255,255,255,0.95)"; ctx.lineWidth = 4; ctx.strokeText(L.t, x + 1, y + h / 2);
+        ctx.fillStyle = L.c; ctx.fillText(L.t, x + 1, y + h / 2);
+        break;
+      }
+    }
+  }
+  function draw() {
+    const cv = $("#map"), ctx = cv.getContext("2d"), d = DPR(), v = S.view, G = S.G, L = CFG.layers;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = "#dfe5eb"; ctx.fillRect(0, 0, cv.width, cv.height);
+    if (!G) return;
+    const c = Math.cos(v.r) * v.z, s = Math.sin(v.r) * v.z, px = 1 / v.z, vb = viewBox(40);
+    ctx.setTransform(d * c, d * s, -d * s, d * c, d * (W / 2 - c * v.cx + s * v.cy), d * (AY - s * v.cx - c * v.cy));
+    const B = S.base?.floor === S.floor ? S.base : null;
+    if (B) {
+      ctx.fillStyle = "#fff"; ctx.fillRect(B.x0, B.y0, B.w, B.h);
+      if (L.under) {
+        ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = "high"; ctx.globalAlpha = 0.9;
+        ctx.drawImage(B.img, B.x0, B.y0, B.w, B.h);
+        const D = S.detail;
+        if (D && D.floor === S.floor) ctx.drawImage(D.img, D.x0, D.y0, D.w, D.h);
+        ctx.globalAlpha = 1;
+      }
+    }
+    ctx.lineJoin = "round"; ctx.lineCap = "round";
+    if (L.cable) {
+      for (const e of G.edges) {
+        if (!overlaps(e.box, vb)) continue;
+        const on = S.sel?.id === e.id;
+        ctx.strokeStyle = e.color; ctx.lineWidth = (on ? 6 : 2.6) * px;
+        ctx.setLineDash(e.dash ? [7 * px, 5 * px] : []);
+        ctx.beginPath();
+        for (const sg of e.segs) { ctx.moveTo(sg[0][0], sg[0][1]); for (let i = 1; i < sg.length; i++) ctx.lineTo(sg[i][0], sg[i][1]); }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+    if (L.trail && S.trail.length > 1) {
+      ctx.strokeStyle = "rgba(31,111,235,0.75)"; ctx.lineWidth = 3 * px; ctx.setLineDash([1 * px, 6 * px]);
+      ctx.beginPath(); S.trail.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke(); ctx.setLineDash([]);
+    }
+    const T = S.target && S.target.f === S.floor ? S.target : null;
+    if (T && S.pos) {
+      ctx.strokeStyle = "rgba(229,72,77,0.9)"; ctx.lineWidth = 2.5 * px; ctx.setLineDash([8 * px, 6 * px]);
+      ctx.beginPath(); ctx.moveTo(S.pos.x, S.pos.y); ctx.lineTo(T.x, T.y); ctx.stroke(); ctx.setLineDash([]);
+    }
+
+    // symbols and names: screen space, so they stay upright when the map turns
+    ctx.setTransform(d, 0, 0, d, 0, 0);
+    const k = ppm(), lab = [], inView = (x, y) => x > -30 && y > -30 && x < W + 30 && y < H + 30;
+    if (L.ant || L.dev) for (const n of G.nodes) {
+      if (n.kind === "antenna" ? !L.ant : !L.dev) continue;
+      if ((n.kind === "device" && k < 1.2) || (n.kind === "termination" && k < 4)) continue;
+      const [x, y] = toScreen(n.x, n.y);
+      if (!inView(x, y)) continue;
+      glyph(ctx, n, x, y, k < 2);
+      const need = n.kind === "antenna" ? 3 : n.kind === "source" ? 1.5 : n.kind === "device" ? 6 : 1e9;
+      if (L.label && k >= need) lab.push({ t: n.short, x, y, c: n.kind === "antenna" ? (n.dev === "Panel" ? "#1d4f8f" : "#9b1c1c") : n.kind === "source" ? "#6b4500" : "#273444", p: n.kind === "source" ? 4 : n.kind === "antenna" ? 3 : 1 });
+    }
+    for (const t of G.marks) {
+      if (t.kind === "room") {
+        if (!L.label || k < 0.8) continue;
+        const [x, y] = toScreen(t.x, t.y);
+        if (inView(x, y)) lab.push({ t: t.label, x, y, c: "#4b5563", p: 0, off: 0 });
+        continue;
+      }
+      if (!L.tp || k < 0.6) continue;
+      const [x, y] = toScreen(t.x, t.y);
+      if (!inView(x, y)) continue;
+      // zoomed out: a dot (a hundred pins would hide the floor); closer in: the pin
+      const col = t.kind === "stair" ? "#22c55e" : "#f5c518";
+      if (k < 3) { ctx.beginPath(); ctx.arc(x, y, 3.2, 0, 2 * Math.PI); ctx.fillStyle = col; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = "#5c4500"; ctx.stroke(); }
+      else pin(ctx, x, y, col);
+      if (L.label && k >= 3) lab.push({ t: shortName(t.label), x, y: y - 12, c: "#6b21a8", p: 2 });
+    }
+    // selected item and target: a ring and the full name
+    for (const [it, col] of [[S.sel?.f === S.floor ? S.sel : null, "#1f6feb"], [T, "#e5484d"]]) {
+      if (!it) continue;
+      const [x, y] = toScreen(it.x, it.y);
+      ctx.beginPath(); ctx.arc(x, y, 15, 0, 2 * Math.PI); ctx.lineWidth = 3; ctx.strokeStyle = col; ctx.stroke();
+      lab.push({ t: it.kind === "edge" ? it.label || "電纜" : it.label, x, y, c: col, p: 10, off: 18, force: true });
+    }
+    placeLabels(ctx, lab);
+    drawMe(ctx);
+    drawScale(ctx);
+    const now = performance.now();
+    if (now - S.guideT > 200) { S.guideT = now; updateGuide(); }
+  }
+  function drawMe(ctx) {
+    if (!S.pos) return;
+    const [x, y] = toScreen(S.pos.x, S.pos.y);
+    if (S.heading != null) {
+      const a = (S.heading + S.view.r / D2R - 90) * D2R, src = source(), cal = src ? calibrated(src) : S.manualHeading != null;
+      const g = ctx.createRadialGradient(x, y, 6, x, y, 64);
+      g.addColorStop(0, cal ? "rgba(31,111,235,0.6)" : "rgba(120,130,140,0.55)"); g.addColorStop(1, cal ? "rgba(31,111,235,0)" : "rgba(120,130,140,0)");
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, 64, a - 0.48, a + 0.48); ctx.closePath(); ctx.fillStyle = g; ctx.fill();
+    }
+    ctx.save(); ctx.shadowColor = "rgba(0,0,0,0.35)"; ctx.shadowBlur = 6;
+    ctx.beginPath(); ctx.arc(x, y, 11, 0, 2 * Math.PI); ctx.fillStyle = "#fff"; ctx.fill(); ctx.restore();
+    ctx.beginPath(); ctx.arc(x, y, 7.5, 0, 2 * Math.PI); ctx.fillStyle = S.tracking ? "#1f6feb" : "#64748b"; ctx.fill();
+  }
+  function drawScale(ctx) {
+    if (!S.G?.mpu) return;
+    const k = ppm(), want = 100 / k;
+    let best = null;
+    for (let e = -1; e < 5; e++) for (const m of [1, 2, 5]) { const v = m * 10 ** e; if (v <= want) best = v; }
+    if (!best) return;
+    const len = best * k, x = 14, y = SHEET_TOP - 16;
+    ctx.lineWidth = 4; ctx.strokeStyle = "rgba(255,255,255,0.9)";
+    ctx.beginPath(); ctx.moveTo(x, y - 5); ctx.lineTo(x, y); ctx.lineTo(x + len, y); ctx.lineTo(x + len, y - 5); ctx.stroke();
+    ctx.lineWidth = 1.6; ctx.strokeStyle = "#1f2937"; ctx.stroke();
+    ctx.font = "600 12px system-ui, sans-serif"; ctx.textBaseline = "alphabetic"; ctx.textAlign = "left";
+    const t = best >= 1 ? best + " m" : best * 100 + " cm";
+    ctx.lineWidth = 3.5; ctx.strokeStyle = "rgba(255,255,255,0.9)"; ctx.strokeText(t, x + len + 6, y + 1); ctx.fillStyle = "#1f2937"; ctx.fillText(t, x + len + 6, y + 1);
+  }
+
+  // ======================================================================
+  // position, steps and heading
+  // ======================================================================
+  function savePos() {
+    if (!S.key || !S.floor) return;
+    const P = store.get("pos." + S.key, {});
+    if (S.pos) P[S.floor] = [Math.round(S.pos.x * 100) / 100, Math.round(S.pos.y * 100) / 100]; else delete P[S.floor];
+    store.set("pos." + S.key, P);
+  }
+  function setPosition(x, y, text, undoable) {
+    const before = { pos: S.pos && { ...S.pos }, trail: S.trail.slice(), leg: S.leg && { ...S.leg, from: [...S.leg.from], pred: [...S.leg.pred] } };
+    const sug = learn(x, y);
+    S.pos = { x, y }; S.trail = [[x, y]]; S.leg = { from: [x, y], pred: [0, 0], steps: 0 }; S.arrived = false;
+    savePos(); setFollow(true); updateStat(); requestDraw();
+    if (sug) suggest(sug);
+    else toast(text, undoable && before.pos ? { label: "復原", fn: () => { S.pos = before.pos; S.trail = before.trail; S.leg = before.leg; savePos(); updateStat(); requestDraw(); } } : null);
+  }
+  // after a walk, the place the user corrects to says how far off the direction and the step length were
+  function learn(x, y) {
+    const L = S.leg, mpu = S.G?.mpu;
+    if (!L || !mpu || L.steps < 8) return null;
+    const P = L.pred, A = [x - L.from[0], y - L.from[1]], lp = Math.hypot(P[0], P[1]) * mpu, la = Math.hypot(A[0], A[1]) * mpu;
+    if (lp < 5 || la < 3) return null;
+    const turn = norm180((Math.atan2(A[0], -A[1]) - Math.atan2(P[0], -P[1])) / D2R), ratio = la / lp;
+    if (Math.abs(turn) < 5 && Math.abs(ratio - 1) < 0.08) return null;
+    if (Math.abs(turn) > 60 || ratio < 0.5 || ratio > 1.6) return null; // too far off: a jump, not a drift
+    return { turn, step: clamp(CFG.step * ratio, 0.4, 1.0) };
+  }
+  function suggest(s) {
+    const parts = [];
+    if (Math.abs(s.turn) >= 5) parts.push(`方向 ${s.turn > 0 ? "+" : ""}${Math.round(s.turn)}°`);
+    if (Math.abs(s.step - CFG.step) >= 0.03) parts.push(`步長 ${s.step.toFixed(2)} m`);
+    if (!parts.length) return toast("位置已修正");
+    toast(`位置已修正。按剛才的路調整 ${parts.join("、")}？`, { label: "調整", fn: () => {
+      if (Math.abs(s.turn) >= 5) turn(s.turn);
+      CFG.step = +s.step.toFixed(2); saveCfg(); syncMenu(); toast("已調整方向和步長");
+    } }, 10000);
+  }
+  function onStep(force) {
+    if (!S.tracking && !force) return;
+    S.steps++;
+    const mpu = S.G?.mpu;
+    if (S.pos && S.heading != null && mpu) {
+      const dd = CFG.step / mpu, h = S.heading * D2R, dx = Math.sin(h) * dd, dy = -Math.cos(h) * dd;
+      S.pos = { x: S.pos.x + dx, y: S.pos.y + dy };
+      S.walked += CFG.step;
+      if (S.leg) { S.leg.pred[0] += dx; S.leg.pred[1] += dy; S.leg.steps++; }
+      S.trail.push([S.pos.x, S.pos.y]);
+      if (S.trail.length > 3000) S.trail.splice(0, S.trail.length - 3000);
+      savePos(); requestDraw();
+    }
+    updateStat();
+  }
+
+  // the way the user faces: screen "up" tipped away from the user (minus the screen normal), from the W3C
+  // alpha/beta/gamma (R = Rz(α)·Rx(β)·Ry(γ), earth x east, y north, z up); works flat, tilted and upright, and in landscape
+  function forward(a, b, g, scr) {
+    const r = D2R, ca = Math.cos(a * r), sa = Math.sin(a * r), cb = Math.cos(b * r), sb = Math.sin(b * r), cg = Math.cos(g * r), sg = Math.sin(g * r);
+    const X = [ca * cg - sa * sb * sg, sa * cg + ca * sb * sg], Y = [-sa * cb, ca * cb], Z = [ca * sg + sa * sb * cg, sa * sg - ca * sb * cg];
+    const s = Math.sin(scr * r), c = Math.cos(scr * r), e = s * X[0] + c * Y[0] - Z[0], n = s * X[1] + c * Y[1] - Z[1];
+    return norm360(Math.atan2(e, n) / r);
+  }
+  const screenAngle = () => (screen.orientation && Number.isFinite(screen.orientation.angle) ? screen.orientation.angle : Number(window.orientation) || 0);
+  const SEN = { abs: null, absT: 0, rel: null, relT: 0, motionT: 0, hv: null, src: null, hasAbsEvent: false };
+  function onOrient(e) {
+    if (e.alpha == null) return;
+    const now = performance.now(), b = e.beta || 0, g = e.gamma || 0, h = forward(e.alpha, b, g, screenAngle());
+    if (Number.isFinite(e.webkitCompassHeading) && e.webkitCompassHeading >= 0) {
+      // iOS: the compass heading is for portrait; turn it by what the screen angle changes
+      SEN.abs = norm360(e.webkitCompassHeading + (h - forward(e.alpha, b, g, 0))); SEN.absT = now;
+    } else if (e.absolute === true && !SEN.hasAbsEvent) { SEN.abs = h; SEN.absT = now; }
+    SEN.rel = h; SEN.relT = now;
+    headingChanged();
+  }
+  function onAbs(e) {
+    if (e.alpha == null) return;
+    SEN.hasAbsEvent = true; SEN.abs = forward(e.alpha, e.beta || 0, e.gamma || 0, screenAngle()); SEN.absT = performance.now();
+    headingChanged();
+  }
+  function source() {
+    const now = performance.now(), absOk = SEN.abs != null && now - SEN.absT < 3000, relOk = SEN.rel != null && now - SEN.relT < 3000;
+    if (CFG.source === "compass" && absOk) return "compass";
+    if (relOk) return "gyro";
+    return absOk ? "compass" : null;
+  }
+  const rawOf = (src) => (src === "compass" ? SEN.abs : src === "gyro" ? SEN.rel : null);
+  const calibrated = (src) => !!src && S.off[src] != null;
+  function headingChanged() {
+    const src = source();
+    if (!src) return;
+    // the gyro frame starts anywhere: line it up with a calibrated compass when there is one
+    if (src === "gyro" && S.off.gyro == null && SEN.abs != null && S.off.compass != null) S.off.gyro = norm360(SEN.abs + S.off.compass - SEN.rel);
+    const h = norm360(rawOf(src) + (S.off[src] ?? 0)), x = Math.sin(h * D2R), y = Math.cos(h * D2R);
+    if (!SEN.hv || SEN.src !== src) SEN.hv = [x, y]; else { SEN.hv[0] += (x - SEN.hv[0]) * 0.25; SEN.hv[1] += (y - SEN.hv[1]) * 0.25; }
+    SEN.src = src;
+    S.heading = norm360(Math.atan2(SEN.hv[0], SEN.hv[1]) / D2R);
+    requestDraw();
+    const st = src + calibrated(src);
+    if (S.statSrc !== st) { S.statSrc = st; updateStat(); }
+  }
+  // turn the arrow by d degrees (calibration fine tune, keyboard, a correction the user accepts)
+  function turn(d) {
+    const src = source();
+    if (src) {
+      S.off[src] = norm360((S.off[src] ?? 0) + d);
+      if (src === "compass") store.set("off." + S.key, { compass: S.off.compass });
+      SEN.hv = null; headingChanged();
+    } else { S.manualHeading = norm360((S.manualHeading ?? 0) + d); S.heading = S.manualHeading; requestDraw(); }
+    updateStat();
+  }
+  // 校準方向: the user faces a place and taps it; the direction from the dot to it is where the phone points
+  function calibrateToward(x, y) {
+    if (!S.pos) { toast("先設定你的位置"); return; }
+    const b = norm360(Math.atan2(x - S.pos.x, -(y - S.pos.y)) / D2R), src = source();
+    if (src) {
+      S.off[src] = norm360(b - rawOf(src));
+      if (src === "compass") { store.set("off." + S.key, { compass: S.off.compass }); S.off.gyro = null; }
+      SEN.hv = null; headingChanged();
+    } else { S.manualHeading = b; S.heading = b; }
+    updateStat(); requestDraw();
+    banner("方向已校準。藍色扇形和你面向的方向一致嗎？可以微調，或再點一次圖重新校準。", [["↺ 5°", () => turn(-5)], ["↻ 5°", () => turn(5)], ["完成", () => setMode("")]]);
+  }
+
+  // steps from the accelerometer: the size of the acceleration, a light smoothing and a slow running mean; a rise above
+  // the mean and a fall back is one step (at most about 3 a second)
+  const STEP = { f: null, b: null, t: 0, high: false, last: 0 };
+  function onMotion(e) {
+    const a = e.accelerationIncludingGravity;
+    if (!a || a.x == null) return;
+    const t = performance.now(), dt = STEP.t ? Math.min(0.2, Math.max(0.001, (t - STEP.t) / 1000)) : 0.016;
+    STEP.t = t; SEN.motionT = t;
+    const g = Math.hypot(a.x, a.y || 0, a.z || 0);
+    if (STEP.f == null) { STEP.f = STEP.b = g; return; }
+    STEP.f += (g - STEP.f) * (1 - Math.exp(-dt / 0.06));
+    STEP.b += (g - STEP.b) * (1 - Math.exp(-dt / 1.2));
+    const v = STEP.f - STEP.b, thr = SENS[CFG.sens] || SENS.mid;
+    if (!STEP.high) { if (v > thr) STEP.high = true; }
+    else if (v < thr * 0.2) { STEP.high = false; if (t - STEP.last > 300) { STEP.last = t; onStep(); } }
+  }
+  let wake = null;
+  async function keepAwake(on) {
+    try {
+      if (on && navigator.wakeLock && !wake) { wake = await navigator.wakeLock.request("screen"); wake.addEventListener("release", () => (wake = null)); }
+      else if (!on && wake) { await wake.release(); wake = null; }
+    } catch (e) {}
+  }
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && S.tracking) keepAwake(true); });
+  async function startTracking() {
+    // iOS: the permission has to be asked inside the tap, before anything else waits
+    const asks = [];
+    try {
+      if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") asks.push(DeviceMotionEvent.requestPermission());
+      if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") asks.push(DeviceOrientationEvent.requestPermission());
+    } catch (e) {}
+    if (asks.length) {
+      try {
+        // iOS answers granted / denied; recent Chrome can answer "prompt" when it does not ask: only a denial stops here
+        // (no data at all is caught by the check below)
+        const r = await Promise.all(asks);
+        if (r.some((x) => x === "denied")) { toast("沒有「動作與方向」權限。請關閉這個分頁再打開，按「開始定位」時選「允許」。", null, 9000); return false; }
+      } catch (e) { toast("未能取得動作與方向權限：" + (e.message || e), null, 7000); return false; }
+    }
+    addEventListener("devicemotion", onMotion);
+    addEventListener("deviceorientation", onOrient);
+    if ("ondeviceorientationabsolute" in window) addEventListener("deviceorientationabsolute", onAbs);
+    S.tracking = true; STEP.f = null; S.steps = 0; S.walked = 0;
+    keepAwake(true); updateTrack(); updateStat(); requestDraw();
+    setTimeout(() => { if (S.tracking && !SEN.motionT) toast("收不到動作感應器的資料，這部裝置或瀏覽器可能不支援；可以長按地圖手動移動位置。", null, 8000); }, 2500);
+    if (!S.pos && S.mode !== "setpos") { toast("在圖上點你現在站的位置"); setMode("setpos"); }
+    return true;
+  }
+  function stopTracking() {
+    removeEventListener("devicemotion", onMotion);
+    removeEventListener("deviceorientation", onOrient);
+    removeEventListener("deviceorientationabsolute", onAbs);
+    S.tracking = false; SEN.abs = SEN.rel = null; SEN.hv = null; S.heading = S.manualHeading;
+    if (S.rotMode === "heading") setRotMode("plan");
+    keepAwake(false); updateTrack(); updateStat(); requestDraw();
+  }
+  function updateTrack() {
+    $("#track").classList.toggle("on", S.tracking); $("#track").classList.toggle("primary", !S.tracking);
+    $("#trackTxt").textContent = S.tracking ? "停止定位" : "開始定位";
+    $("#trackIcon").innerHTML = S.tracking ? '<path d="M8 5v14M16 5v14"/>' : '<path d="M8 5l11 7-11 7z"/>';
+  }
+
+  // ======================================================================
+  // touch: one finger pans, two fingers zoom and turn, tap picks, long-press puts you there
+  // ======================================================================
+  const cv = $("#map"), PT = new Map();
+  let G0 = null, lpTimer = 0, moved = false;
+  function begin() {
+    const ps = [...PT.values()], v = S.view, keep = { multi: G0?.multi || false, long: G0?.long || false };
+    if (!ps.length) return;
+    if (ps.length === 1) G0 = { ...keep, x: ps[0].x, y: ps[0].y, cx: v.cx, cy: v.cy };
+    else {
+      const [a, b] = ps, mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+      G0 = { ...keep, multi: true, d: Math.hypot(b.x - a.x, b.y - a.y) || 1, ang: Math.atan2(b.y - a.y, b.x - a.x), z: v.z, r: v.r, w: toWorld(mx, my), rotating: false };
+    }
+  }
+  function applyGesture() {
+    const ps = [...PT.values()], v = S.view;
+    if (!G0) return;
+    if (ps.length === 1 && !G0.d) {
+      const dx = ps[0].x - G0.x, dy = ps[0].y - G0.y, c = Math.cos(v.r), s = Math.sin(v.r);
+      if (S.follow && Math.hypot(dx, dy) > 8) { setFollow(false); G0.cx = v.cx; G0.cy = v.cy; G0.x = ps[0].x; G0.y = ps[0].y; return; }
+      v.cx = G0.cx - (c * dx + s * dy) / v.z; v.cy = G0.cy - (-s * dx + c * dy) / v.z;
+    } else if (ps.length >= 2 && G0.d) {
+      const [a, b] = ps, mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, dist = Math.hypot(b.x - a.x, b.y - a.y) || 1, ang = Math.atan2(b.y - a.y, b.x - a.x);
+      v.z = clampZoom((G0.z * dist) / G0.d);
+      const dr = norm180((ang - G0.ang) / D2R);
+      if (!G0.rotating && Math.abs(dr) > 12) { G0.rotating = true; G0.ang = ang; G0.r = v.r; if (S.rotMode !== "free") setRotMode("free"); S.rotTo = null; }
+      if (G0.rotating) v.r = G0.r + norm180((ang - G0.ang) / D2R) * D2R;
+      if (!S.follow) {
+        const c = Math.cos(v.r), s = Math.sin(v.r), dx = mx - W / 2, dy = my - AY;
+        v.cx = G0.w[0] - (c * dx + s * dy) / v.z; v.cy = G0.w[1] - (-s * dx + c * dy) / v.z;
+      }
+    }
+    requestDraw();
+  }
+  cv.addEventListener("pointerdown", (e) => {
+    try { cv.setPointerCapture(e.pointerId); } catch (x) {}
+    PT.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now() });
+    if (PT.size === 1) { moved = false; G0 = null; clearTimeout(lpTimer); const x = e.clientX, y = e.clientY; lpTimer = setTimeout(() => longPress(x, y), 600); }
+    else clearTimeout(lpTimer);
+    begin();
+  });
+  cv.addEventListener("pointermove", (e) => {
+    const p = PT.get(e.pointerId);
+    if (!p) return;
+    p.x = e.clientX; p.y = e.clientY;
+    if (!moved && Math.hypot(p.x - p.sx, p.y - p.sy) > 8) { moved = true; clearTimeout(lpTimer); }
+    if (moved || PT.size > 1) applyGesture();
+  });
+  const endPointer = (e) => {
+    const p = PT.get(e.pointerId);
+    if (!p) return;
+    PT.delete(e.pointerId); clearTimeout(lpTimer);
+    if (!PT.size && !moved && !G0?.multi && !G0?.long && e.type === "pointerup" && performance.now() - p.t < 600) tap(p.x, p.y);
+    if (PT.size) begin(); else { G0 = null; scheduleDetail(); }
+  };
+  cv.addEventListener("pointerup", endPointer);
+  cv.addEventListener("pointercancel", endPointer);
+  cv.addEventListener("contextmenu", (e) => e.preventDefault());
+  cv.addEventListener("wheel", (e) => { e.preventDefault(); zoomAt(e.clientX, e.clientY, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+  document.addEventListener("gesturestart", (e) => e.preventDefault());
+  function longPress(x, y) {
+    if (moved || PT.size !== 1 || !S.G) return;
+    if (G0) G0.long = true;
+    navigator.vibrate?.(30);
+    const w = toWorld(x, y);
+    setMode("");
+    setPosition(w[0], w[1], "位置已設在長按的地方", true);
+  }
+  function tap(x, y) {
+    if (!S.G) return;
+    const w = toWorld(x, y);
+    if (S.mode === "setpos") { setMode(""); setPosition(w[0], w[1], "位置已設定", true); if (!S.tracking) toast("位置已設定。按「開始定位」，走路時位置會跟着移動。", null, 5000); return; }
+    if (S.mode === "calib") { calibrateToward(w[0], w[1]); return; }
+    const hit = pick(x, y);
+    if (hit) { S.sel = { ...hit, f: S.floor }; S.target = S.target; }
+    else S.sel = null;
+    renderCard(); requestDraw();
+  }
+  // the same rules as draw(): what is not drawn at this zoom cannot be tapped
+  const visible = (it, k = ppm()) => ({ antenna: CFG.layers.ant, device: CFG.layers.dev && k >= 1.2, source: CFG.layers.dev, termination: CFG.layers.dev && k >= 4,
+    tp: CFG.layers.tp && k >= 0.6, stair: CFG.layers.tp && k >= 0.6, room: CFG.layers.label && k >= 0.8 })[it.kind];
+  function segDist(p, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l = dx * dx + dy * dy, t = l ? clamp(((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l, 0, 1) : 0;
+    return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+  }
+  function pick(sx, sy) {
+    const G = S.G;
+    let best = null, bd = 26;
+    const k = ppm(), pinUp = k >= 3 ? 11 : 0; // a pin's head sits above its point; a dot (zoomed out) on it
+    for (const it of [...G.nodes, ...G.marks]) {
+      if (!visible(it, k)) continue;
+      const [x, y] = toScreen(it.x, it.y), dd = Math.hypot(x - sx, y - (it.kind === "tp" || it.kind === "stair" ? pinUp : 0) - sy);
+      if (dd < bd) { bd = dd; best = it; }
+    }
+    if (best || !CFG.layers.cable) return best;
+    const w = toWorld(sx, sy), tol = 14 / S.view.z, box = [w[0] - tol, w[1] - tol, w[0] + tol, w[1] + tol];
+    let be = null, bdist = tol;
+    for (const e of G.edges) {
+      if (!overlaps(e.box, box)) continue;
+      for (const sg of e.segs) for (let i = 1; i < sg.length; i++) { const dd = segDist(w, sg[i - 1], sg[i]); if (dd < bdist) { bdist = dd; be = e; } }
+    }
+    return be ? { ...be, x: w[0], y: w[1] } : null;
+  }
+
+  // ======================================================================
+  // panels
+  // ======================================================================
+  const busy = (t) => { $("#busyText").textContent = t; $("#busy").hidden = false; };
+  const hideBusy = () => { $("#busy").hidden = true; };
+  let toastT = 0;
+  function toast(text, action, ms) {
+    const el = $("#toast"), b = $("#toastBtn");
+    $("#toastText").textContent = text;
+    if (action) { b.hidden = false; b.textContent = action.label; b.onclick = () => { el.hidden = true; action.fn(); }; } else b.hidden = true;
+    el.hidden = false;
+    clearTimeout(toastT);
+    toastT = setTimeout(() => (el.hidden = true), ms || (action ? 7000 : 3500));
+  }
+  function banner(text, buttons) {
+    const el = $("#banner");
+    if (!text) { el.hidden = true; return; }
+    $("#bannerText").textContent = text;
+    const row = $("#bannerBtns");
+    row.replaceChildren(...(buttons || []).map(([t, fn]) => { const b = document.createElement("button"); b.textContent = t; b.onclick = fn; return b; }));
+    el.hidden = false;
+  }
+  function setMode(m) {
+    S.mode = m;
+    $("#setPos").classList.toggle("active", m === "setpos");
+    $("#calib").classList.toggle("active", m === "calib");
+    if (m === "setpos") banner("在圖上點你現在站的位置（之後也可以隨時長按地圖修正）", [["取消", () => setMode("")]]);
+    else if (m === "calib") banner("拿着手機面向一個看得見的地方（門口、柱、天線），然後在圖上點它。", [["取消", () => setMode("")]]);
+    else banner(null);
+  }
+  function updateStat() {
+    const chips = [], src = source();
+    chips.push(S.pos ? ["位置 ✓", "ok"] : ["位置 未設定", "warn"]);
+    if (!S.tracking) chips.push(["定位 未開始", ""]);
+    else if (!src) chips.push(S.manualHeading != null ? ["方向 手動", "ok"] : ["方向 等待感應器…", "warn"]);
+    else chips.push(calibrated(src) ? [`方向 已校準（${src === "compass" ? "指南針" : "陀螺儀"}）`, "ok"] : ["方向 未校準", "warn"]);
+    chips.push([`步數 ${S.steps} · ${fmtM(S.walked)}`, ""]);
+    if (S.G && !S.G.mpu) chips.push(["這層沒有比例，不能按步數移動", "warn"]);
+    $("#stat").innerHTML = chips.map(([t, c]) => `<span class="chip ${c}">${esc(t)}</span>`).join("");
+  }
+  function updateHeader() {
+    $("#projName").textContent = S.pack?.name || "RayTool 定位";
+    const n = S.pack ? Object.keys(S.pack.catalog).length : 0;
+    $("#projSub").textContent = !S.pack ? "未開啟專案" : S.loadingBase ? "載入底圖…" : `${n} 層${S.cached ? " · 已存在這部手機" : ""}${S.pdf ? "" : " · 沒有底圖"}`;
+  }
+  function relWords(a) {
+    const side = a >= 0 ? "右" : "左", x = Math.abs(a);
+    return x < 20 ? "前方" : x < 70 ? side + "前方" : x < 110 ? side + "方" : x < 160 ? side + "後方" : "後方";
+  }
+  function itemText(it) {
+    const rows = [];
+    let sub = KIND[it.kind] || it.kind;
+    if (it.kind === "antenna") sub = "天線" + (it.dev ? " · " + it.dev : "");
+    else if (it.kind === "device") sub = DEV[it.dev] || it.dev || "元件";
+    else if (it.kind === "edge") { sub = "電纜 · " + (CABLE[it.cable]?.name || it.cable || ""); if (S.G?.mpu) rows.push(["圖上量度", "≈ " + fmtM(it.len * S.G.mpu)]); }
+    if (it.kind === "tp" || it.kind === "stair") for (const b of BANDS) {
+      const x = it.bands?.[b], t = x?.tags?.length ? x.tags.join(" / ") : Number.isFinite(x?.tag_dbm) ? x.tag_dbm + " dBm" : "";
+      if (t) rows.push([b + " MHz", t]);
+    }
+    if (it.text) rows.push(["", it.text]);
+    return { sub, rows };
+  }
+  function renderCard() {
+    const el = $("#card"), it = S.sel, T = S.target;
+    if (it) {
+      const { sub, rows } = itemText(it);
+      el.innerHTML = `<button class="x" data-act="close" aria-label="關閉">✕</button><h3>${esc(it.label || (it.kind === "edge" ? "電纜" : it.id))}</h3>
+        <div class="sub">${esc(sub)} · ${esc(it.f)}</div>
+        ${rows.length ? `<div class="rows">${rows.map(([a, b]) => `<div><span>${esc(a)}</span><b>${esc(b)}</b></div>`).join("")}</div>` : ""}
+        <div class="sub" id="gLine"></div>
+        <div class="btns"><button data-act="here">我在這裏</button><button class="primary" data-act="go">導航到這裏</button></div>`;
+    } else if (T) {
+      el.innerHTML = `<button class="x" data-act="stop" aria-label="停止導航">✕</button>
+        <div class="guide"><svg viewBox="-12 -12 24 24" id="gArrow"><path d="M0-11L8 9 0 4.5-8 9Z" fill="#3d8bfd"/></svg>
+        <div><b id="gDist">–</b><div class="sub" id="gDir"></div></div></div>
+        ${T.f !== S.floor ? `<div class="btns"><button class="primary" data-act="floor">到 ${esc(T.f)}</button></div>` : ""}`;
+    }
+    el.hidden = !it && !T;
+    S.guideT = 0;
+    layoutSheet();
+    updateGuide();
+  }
+  function updateGuide() {
+    const t = S.sel || S.target;
+    if (!t) return;
+    const line = $("#gLine"), dist = $("#gDist"), dir = $("#gDir"), arrow = $("#gArrow");
+    const say = (main, more) => { if (line) line.textContent = more ? main + " · " + more : main; if (dist) dist.textContent = main; if (dir) dir.textContent = more || ""; };
+    if (t.f !== S.floor) { say("目標在 " + t.f, shortName(t.label)); if (arrow) arrow.style.opacity = 0.3; return; }
+    if (!S.pos) { say("先設定你的位置", ""); return; }
+    const dx = t.x - S.pos.x, dy = t.y - S.pos.y, dm = S.G?.mpu ? Math.hypot(dx, dy) * S.G.mpu : null, brg = norm360(Math.atan2(dx, -dy) / D2R);
+    const words = S.heading != null ? relWords(norm180(brg - S.heading)) : "";
+    if (line) line.textContent = (dm != null ? "距離 " + fmtM(dm) : "") + (words ? " · 在你" + words : "");
+    if (dist) dist.textContent = dm != null ? fmtM(dm) : "–";
+    if (dir) dir.textContent = (words ? "往" + words + " · " : "") + shortName(t.label || "目標");
+    if (arrow) { arrow.style.opacity = 1; arrow.style.transform = `rotate(${brg + S.view.r / D2R}deg)`; }
+    if (S.target === t && dm != null && dm < 1.5 && !S.arrived) { S.arrived = true; navigator.vibrate?.([80, 60, 80]); toast("已到達 " + shortName(t.label || "目標")); }
+  }
+  $("#card").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-act]");
+    if (!b) return;
+    const a = b.dataset.act, it = S.sel;
+    if (a === "close") S.sel = null;
+    else if (a === "stop") S.target = null;
+    else if (a === "go" && it) { S.target = it; S.sel = null; S.arrived = false; if (!S.pos) toast("先設定你的位置，才會顯示距離和方向"); else setFollow(true); }
+    else if (a === "here" && it) { S.sel = null; setPosition(it.x, it.y, `位置已設在 ${shortName(it.label || "這裏")}`, true); }
+    else if (a === "floor" && S.target) { await openFloor(S.target.f, true); }
+    renderCard(); requestDraw();
+  });
+
+  // search: names on every floor
+  function searchIndex() {
+    if (S.idx) return S.idx;
+    const out = [];
+    for (const [f, m] of Object.entries(S.pack?.catalog || {})) {
+      for (const n of Object.values(m.nodes || {})) if (n.label && ["antenna", "device", "source"].includes(n.kind)) out.push({ f, kind: n.kind, id: n.id, label: n.label });
+      for (const e of Object.values(m.edges || {})) if (e.label) out.push({ f, kind: "edge", id: e.id, label: e.label });
+      for (const t of marksOf(m, transformOf(m))) out.push({ f, kind: t.kind, id: t.id, label: t.label });
+    }
+    for (const r of out) r.U = r.label.toUpperCase();
+    return (S.idx = out);
+  }
+  function runSearch() {
+    const q = $("#q").value.trim().toUpperCase(), box = $("#results");
+    if (!q || !S.pack) { box.hidden = true; box.innerHTML = ""; layoutSheet(); return; }
+    const terms = q.split(/\s+/), order = { antenna: 0, tp: 1, source: 2, device: 3, stair: 4, room: 5, edge: 6 };
+    S.results = searchIndex().filter((r) => terms.every((t) => r.U.includes(t)))
+      .sort((a, b) => (a.f === S.floor ? 0 : 1) - (b.f === S.floor ? 0 : 1) || rank(a.f) - rank(b.f) || order[a.kind] - order[b.kind] || a.label.localeCompare(b.label))
+      .slice(0, 40);
+    box.innerHTML = S.results.length
+      ? S.results.map((r, i) => `<button data-i="${i}"><span>${esc(r.label)}</span><small>${esc(KIND[r.kind] || r.kind)} · ${esc(r.f)}</small></button>`).join("")
+      : `<button disabled><span>找不到「${esc($("#q").value.trim())}」</span></button>`;
+    box.hidden = false;
+    layoutSheet();
+  }
+  $("#q").addEventListener("input", runSearch);
+  $("#q").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#results button[data-i]")?.click(); } });
+  $("#results").addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-i]");
+    if (!b) return;
+    const r = S.results[+b.dataset.i];
+    $("#q").value = ""; $("#results").hidden = true; $("#q").blur();
+    if (r.f !== S.floor) await openFloor(r.f);
+    const it = [...S.G.nodes, ...S.G.marks, ...S.G.edges].find((x) => x.id === r.id && (x.kind === r.kind || (r.kind === "edge" && x.kind === "edge")));
+    if (!it) return;
+    S.sel = { ...it, f: S.floor };
+    setFollow(false); centreOn(it.x, it.y, 8);
+    renderCard(); requestDraw();
+  });
+
+  // layout of the fixed panels: the map's centre is half way between the top bar and the bottom sheet
+  function layoutSheet() {
+    const top = $("#top").getBoundingClientRect().bottom, st = $("#sheet").getBoundingClientRect().top;
+    SHEET_TOP = Number.isFinite(st) && st > top ? st : H;
+    const ay = (top + SHEET_TOP) / 2;
+    if (Number.isFinite(ay) && Math.abs(ay - AY) > 0.5) { const d = ay - AY, v = S.view; v.cx += (Math.sin(v.r) * d) / v.z; v.cy += (Math.cos(v.r) * d) / v.z; AY = ay; }
+    document.documentElement.style.setProperty("--sheetH", Math.max(0, H - SHEET_TOP) + "px");
+    requestDraw();
+  }
+  function resize() {
+    const d = DPR();
+    W = innerWidth; H = innerHeight;
+    cv.width = Math.round(W * d); cv.height = Math.round(H * d);
+    layoutSheet(); requestDraw(); scheduleDetail();
+  }
+  addEventListener("resize", resize);
+  addEventListener("orientationchange", () => setTimeout(resize, 250));
+  if (window.ResizeObserver) new ResizeObserver(() => layoutSheet()).observe($("#sheet"));
+
+  // menu
+  function syncMenu() {
+    for (const c of document.querySelectorAll("[data-layer]")) c.checked = !!CFG.layers[c.dataset.layer];
+    $("#stepLen").value = CFG.step; $("#stepVal").textContent = CFG.step.toFixed(2) + " m";
+    for (const b of document.querySelectorAll("[data-sens]")) b.classList.toggle("on", b.dataset.sens === CFG.sens);
+    for (const b of document.querySelectorAll("[data-src]")) b.classList.toggle("on", b.dataset.src === CFG.source);
+    $("#menuProj").textContent = S.pack ? `${S.pack.name} · ${Object.keys(S.pack.catalog).length} 層${S.cached ? " · 已存在這部手機" : ""}` : "未開啟專案";
+  }
+  const openMenu = () => { syncMenu(); $("#menu").hidden = $("#menuBack").hidden = false; };
+  function closeMenu() { $("#menu").hidden = $("#menuBack").hidden = true; }
+  $("#menuBtn").onclick = openMenu;
+  $("#menuClose").onclick = closeMenu;
+  $("#menuBack").onclick = closeMenu;
+  for (const c of document.querySelectorAll("[data-layer]")) c.onchange = () => { CFG.layers[c.dataset.layer] = c.checked ? 1 : 0; saveCfg(); requestDraw(); scheduleDetail(); };
+  $("#stepLen").oninput = (e) => { CFG.step = +e.target.value; $("#stepVal").textContent = CFG.step.toFixed(2) + " m"; saveCfg(); };
+  for (const b of document.querySelectorAll("[data-sens]")) b.onclick = () => { CFG.sens = b.dataset.sens; saveCfg(); syncMenu(); };
+  for (const b of document.querySelectorAll("[data-src]")) b.onclick = () => { CFG.source = b.dataset.src; saveCfg(); syncMenu(); SEN.hv = null; headingChanged(); updateStat(); };
+  $("#clearTrail").onclick = () => { S.trail = S.pos ? [[S.pos.x, S.pos.y]] : []; closeMenu(); requestDraw(); };
+  $("#file").onchange = (e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) openFile(f); };
+  for (const id of ["#openBtn", "#wOpen"]) $(id).onclick = () => $("#file").click();
+  for (const id of ["#demoBtn", "#wDemo"]) $(id).onclick = () => openDemo();
+  $("#forgetBtn").onclick = async () => {
+    if (!confirm("從這部手機移除已存的專案資料（樓層、底圖和位置）？")) return;
+    try { await idbDel("pack"); } catch (e) {}
+    try { for (const k of Object.keys(localStorage)) if (/^raytool-gps\.(pos|floor|off)\./.test(k)) localStorage.removeItem(k); } catch (e) {}
+    location.reload();
+  };
+  $("#floor").onchange = (e) => openFloor(e.target.value, true);
+
+  // buttons
+  $("#setPos").onclick = () => { if (S.G) setMode(S.mode === "setpos" ? "" : "setpos"); };
+  $("#calib").onclick = async () => {
+    if (!S.G) return;
+    if (S.mode === "calib") return setMode("");
+    if (!S.pos) { toast("先設定你現在的位置"); return setMode("setpos"); }
+    if (!S.tracking && !(await startTracking())) return;
+    setMode("calib");
+  };
+  $("#track").onclick = () => (S.tracking ? stopTracking() : startTracking());
+  $("#rotBtn").onclick = () => {
+    if (S.rotMode !== "plan") return setRotMode("plan");
+    if (S.heading == null) { toast("先按「開始定位」，地圖才可以跟着你的方向轉"); return; }
+    setRotMode("heading");
+    if (S.pos) setFollow(true);
+  };
+  $("#followBtn").onclick = () => {
+    if (!S.pos) { toast("先設定你的位置"); return; }
+    setFollow(true);
+    if (S.G?.mpu && ppm() < 5) S.view.z = clampZoom(5 * S.G.mpu);
+    scheduleDetail();
+  };
+  $("#zoomIn").onclick = () => zoomAt(W / 2, AY, 1.6);
+  $("#zoomOut").onclick = () => zoomAt(W / 2, AY, 1 / 1.6);
+  // keyboard (testing on a computer): ↑ one step, ← → turn
+  addEventListener("keydown", (e) => {
+    if (e.target.closest?.("input, select, textarea") || !S.G) return;
+    if (e.key === "ArrowUp") { e.preventDefault(); onStep(true); }
+    else if (e.key === "ArrowLeft" || e.key === "ArrowRight") { e.preventDefault(); turn(e.key === "ArrowLeft" ? -10 : 10); }
+  });
+
+  // offline: a service worker keeps this page and pdf.js (sw.js)
+  function registerSW() {
+    if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
+    navigator.serviceWorker.register("sw.js").then(() => { $("#offlineNote").textContent = "離線：這頁已可在沒有網絡時打開（專案資料存在這部手機上）。"; }).catch(() => {});
+  }
+
+  // start: the project kept on this phone, or the first screen
+  (async function start() {
+    resize(); syncMenu(); updateStat(); updateTrack(); setRotMode("plan"); updateHeader();
+    registerSW();
+    let rec = null;
+    try { rec = await idbGet("pack"); } catch (e) {}
+    if (rec?.catalog) {
+      try { await usePack(rec, false); return; } catch (e) { console.warn(e); }
+    }
+    $("#welcome").hidden = false;
+  })();
+  window.RayGPS = { S, CFG, toWorld, toScreen, forward, parsePack, onStep, setPosition, turn };
+})();

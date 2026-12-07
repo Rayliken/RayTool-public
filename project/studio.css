@@ -665,7 +665,8 @@ summary {
   text-align: left; background: none; border: 0; border-radius: 5px; color: var(--ink);
   font: inherit; padding: 7px 10px; cursor: pointer;
 }
-.fileMenuPanel button:hover, .fileMenuPanel label.file:hover { background: #2b3f4c; }
+.fileMenuPanel a.file { text-align: left; border-radius: 5px; color: var(--ink); padding: 7px 10px; text-decoration: none; }
+.fileMenuPanel button:hover, .fileMenuPanel label.file:hover, .fileMenuPanel a.file:hover { background: #2b3f4c; }
 .fileMenuPanel hr { border: 0; border-top: 1px solid #36505f; margin: 4px 2px; }
 #projectState { font-size: 11px; color: #6f9a80; white-space: nowrap; }
 

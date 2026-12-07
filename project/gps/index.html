@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#0f1b2a" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="RayTool 定位" />
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="icon" href="icon-192.png" />
+<link rel="apple-touch-icon" href="icon-192.png" />
+<title>RayTool 定位</title>
+<!-- RayTool 定位: the floor layout on a phone with "where am I" (set your position, walk, turn). Logic in gps.js. -->
+<style>
+:root {
+  --bg: #0f1b2a; --panel: rgba(15, 27, 42, 0.96); --card: #182a3d; --line: #2d4358; --ink: #e9f1f8; --dim: #9db2c5;
+  --accent: #3d8bfd; --accent2: #1f6feb; --warn: #f5c518; --bad: #e5484d; --ok: #36b37e;
+  --top: env(safe-area-inset-top, 0px); --bottom: env(safe-area-inset-bottom, 0px);
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #dfe5eb; color: var(--ink);
+  font: 15px/1.4 system-ui, -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif; }
+body { position: fixed; inset: 0; overscroll-behavior: none; -webkit-user-select: none; user-select: none; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+[hidden] { display: none !important; }
+
+#map { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+
+/* top bar */
+#top { position: fixed; top: 0; left: 0; right: 0; z-index: 20; display: flex; align-items: center; gap: 8px;
+  padding: calc(var(--top) + 8px) 10px 8px; background: var(--panel); border-bottom: 1px solid var(--line); }
+#top .iconBtn { width: 42px; height: 42px; border-radius: 10px; border: 1px solid var(--line); background: var(--card);
+  display: grid; place-items: center; }
+#floor { height: 42px; min-width: 92px; border-radius: 10px; border: 1px solid var(--line); background: var(--card);
+  padding: 0 10px; font-weight: 700; font-size: 17px; }
+#proj { min-width: 0; flex: 1; display: flex; flex-direction: column; line-height: 1.2; }
+#proj b { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#proj small { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* round buttons on the map */
+#fabs { position: fixed; right: 10px; top: calc(var(--top) + 70px); z-index: 15; display: flex; flex-direction: column; gap: 10px; }
+.fab { width: 50px; height: 50px; border-radius: 50%; border: 1px solid var(--line); background: var(--panel);
+  display: grid; place-items: center; box-shadow: 0 3px 12px #0005; position: relative; padding: 0; }
+.fab.on { background: var(--accent2); border-color: var(--accent2); }
+#rotBtn { height: 60px; border-radius: 30px; align-content: center; gap: 0; }
+#rotBtn svg { width: 26px; height: 26px; transition: transform 0.15s linear; }
+#rotBtn small { font-size: 10px; color: var(--dim); line-height: 1; }
+#rotBtn.on small { color: #fff; }
+
+/* hints shown over the map */
+#banner { position: fixed; z-index: 25; left: 10px; right: 70px; top: calc(var(--top) + 70px); background: var(--warn); color: #1d1d1d;
+  border-radius: 12px; padding: 10px 12px; box-shadow: 0 4px 16px #0006; font-weight: 600; }
+#banner .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+#banner button { border: 0; border-radius: 9px; padding: 8px 12px; background: #1d1d1d; color: #fff; font-weight: 600; }
+#toast { position: fixed; z-index: 30; left: 12px; right: 12px; margin: 0 auto; width: fit-content; bottom: calc(var(--sheetH, 190px) + 12px);
+  max-width: 460px; background: #111c; color: #fff; border-radius: 12px; padding: 10px 14px; box-shadow: 0 4px 16px #0006;
+  display: flex; gap: 12px; align-items: center; }
+#toast button { border: 0; background: none; color: #7fb8ff; font-weight: 700; padding: 4px 2px; white-space: nowrap; }
+
+/* bottom sheet */
+#sheet { position: fixed; z-index: 20; left: 0; right: 0; bottom: 0; background: var(--panel); border-top: 1px solid var(--line);
+  border-radius: 16px 16px 0 0; padding: 10px 12px calc(var(--bottom) + 10px); box-shadow: 0 -6px 20px #0004; max-height: 62vh; overflow: auto; }
+#card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 10px; }
+#card h3 { margin: 0; font-size: 16px; word-break: break-all; }
+#card .sub { color: var(--dim); font-size: 13px; margin-top: 2px; }
+#card .rows { margin-top: 6px; font-size: 14px; }
+#card .rows div { display: flex; justify-content: space-between; gap: 10px; }
+#card .btns { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+#card .btns button { flex: 1; min-width: 110px; border: 1px solid var(--line); background: #22384d; border-radius: 10px; padding: 9px 8px; font-weight: 600; }
+#card .btns button.primary { background: var(--accent2); border-color: var(--accent2); }
+#card .guide { display: flex; align-items: center; gap: 12px; }
+#card .guide svg { width: 44px; height: 44px; flex: none; transition: transform 0.15s linear; }
+#card .guide b { font-size: 22px; }
+.x { float: right; border: 0; background: none; color: var(--dim); font-size: 20px; line-height: 1; padding: 0 0 6px 10px; }
+#stat { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.chip { font-size: 12.5px; padding: 3px 9px; border-radius: 999px; background: #22384d; color: var(--dim); white-space: nowrap; }
+.chip.ok { background: #173b2e; color: #7fe0b4; }
+.chip.warn { background: #3d3412; color: #f5d96b; }
+#actions { display: grid; grid-template-columns: 1fr 1fr 1.15fr; gap: 8px; }
+#actions button { height: 50px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); font-weight: 650;
+  display: flex; align-items: center; justify-content: center; gap: 6px; padding: 0 6px; font-size: 14.5px; }
+#actions button.primary { background: var(--accent2); border-color: var(--accent2); }
+#actions button.on { background: var(--bad); border-color: var(--bad); }
+#actions button.active { outline: 2px solid var(--warn); outline-offset: -2px; }
+#search { margin-top: 10px; position: relative; }
+#q { width: 100%; height: 44px; border-radius: 12px; border: 1px solid var(--line); background: #0b1622; padding: 0 12px 0 38px; -webkit-user-select: text; user-select: text; font-size: 16px; }
+#search svg { position: absolute; left: 11px; top: 11px; width: 20px; height: 20px; color: var(--dim); }
+#results { margin-top: 6px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+#results button { display: flex; width: 100%; text-align: left; gap: 10px; align-items: baseline; border: 0; border-bottom: 1px solid var(--line);
+  background: var(--card); padding: 10px 12px; }
+#results button:last-child { border-bottom: 0; }
+#results button span { flex: 1; word-break: break-all; }
+#results small { color: var(--dim); white-space: nowrap; }
+
+/* side menu */
+#menuBack { position: fixed; inset: 0; z-index: 40; background: #0008; }
+#menu { position: fixed; z-index: 41; top: 0; bottom: 0; left: 0; width: min(88vw, 380px); background: var(--bg); overflow: auto;
+  padding: calc(var(--top) + 12px) 16px calc(var(--bottom) + 20px); box-shadow: 6px 0 24px #0008; -webkit-user-select: text; user-select: text; }
+#menu h2 { font-size: 20px; margin: 0 0 4px; }
+#menu h4 { margin: 18px 0 8px; font-size: 13px; letter-spacing: 0.04em; color: var(--dim); text-transform: uppercase; }
+#menu .btn { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--card); border-radius: 10px;
+  padding: 11px 12px; margin: 6px 0; font-weight: 600; text-decoration: none; color: var(--ink); }
+#menu .btn.danger { color: #ff9a9d; }
+#menu label.row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 2px; border-bottom: 1px solid #1c2e40; }
+#menu label.row input[type="checkbox"] { width: 22px; height: 22px; accent-color: var(--accent); }
+#menu input[type="range"] { width: 100%; accent-color: var(--accent); }
+#menu select { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+#menu .seg { display: flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+#menu .seg button { flex: 1; border: 0; background: var(--card); padding: 8px 4px; }
+#menu .seg button.on { background: var(--accent2); }
+#menu .note { color: var(--dim); font-size: 13px; }
+#menu ol { padding-left: 20px; margin: 6px 0; }
+#menu li { margin: 5px 0; }
+#menuClose { position: absolute; right: 12px; top: calc(var(--top) + 10px); }
+
+/* first screen */
+#welcome { position: fixed; inset: 0; z-index: 35; background: var(--bg); overflow: auto; display: flex; flex-direction: column;
+  justify-content: center; padding: calc(var(--top) + 24px) 22px calc(var(--bottom) + 24px); -webkit-user-select: text; user-select: text; }
+#welcome .brand { font-size: 30px; font-weight: 800; margin: 0; }
+#welcome .brand span { color: #83caff; }
+#welcome p { color: var(--dim); }
+#welcome .big { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; height: 54px; border-radius: 14px;
+  border: 1px solid var(--line); background: var(--card); font-size: 17px; font-weight: 700; margin: 8px 0; }
+#welcome .big.primary { background: var(--accent2); border-color: var(--accent2); }
+#welcome ol { color: var(--dim); padding-left: 20px; }
+#welcome li { margin: 4px 0; }
+
+#busy { position: fixed; inset: 0; z-index: 60; background: #0009; display: grid; place-items: center; }
+#busy div { background: var(--bg); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; display: flex; gap: 12px; align-items: center; max-width: 80vw; }
+#busy i { width: 22px; height: 22px; border-radius: 50%; border: 3px solid #3d8bfd55; border-top-color: #3d8bfd; animation: spin 0.8s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+</style>
+</head>
+<body>
+<canvas id="map" aria-label="樓層圖"></canvas>
+
+<header id="top">
+  <button class="iconBtn" id="menuBtn" aria-label="選單"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+  <select id="floor" aria-label="樓層"></select>
+  <div id="proj"><b id="projName">RayTool 定位</b><small id="projSub">未開啟專案</small></div>
+</header>
+
+<div id="fabs">
+  <button class="fab" id="rotBtn" aria-label="地圖方向">
+    <svg viewBox="-13 -13 26 26" id="needle"><path d="M0-11L5 3H-5Z" fill="#e5484d"/><path d="M0 11L5 3H-5Z" fill="#cfd9e3"/></svg>
+    <small id="rotTxt">圖紙</small>
+  </button>
+  <button class="fab" id="followBtn" aria-label="回到我的位置"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
+  <button class="fab" id="zoomIn" aria-label="放大"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+  <button class="fab" id="zoomOut" aria-label="縮小"><svg class="i" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+</div>
+
+<div id="banner" hidden><div id="bannerText"></div><div class="row" id="bannerBtns"></div></div>
+<div id="toast" hidden><span id="toastText"></span><button id="toastBtn" hidden></button></div>
+
+<section id="sheet">
+  <div id="card" hidden></div>
+  <div id="stat"></div>
+  <div id="actions">
+    <button id="setPos"><svg class="i" viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>設定位置</button>
+    <button id="calib"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15.5 8.5l-2 5-5 2 2-5z"/></svg>校準方向</button>
+    <button id="track" class="primary"><svg class="i" viewBox="0 0 24 24" id="trackIcon"><path d="M8 5l11 7-11 7z"/></svg><span id="trackTxt">開始定位</span></button>
+  </div>
+  <div id="search">
+    <svg class="i" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    <input id="q" type="search" placeholder="搜尋天線、元件、TestPoint…" enterkeyhint="search" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" />
+    <div id="results" hidden></div>
+  </div>
+</section>
+
+<div id="menuBack" hidden></div>
+<aside id="menu" hidden>
+  <button class="iconBtn x" id="menuClose" aria-label="關閉">✕</button>
+  <h2>RayTool 定位</h2>
+  <div class="note" id="menuProj">未開啟專案</div>
+
+  <h4>專案</h4>
+  <button class="btn" id="openBtn">開啟專案檔（.raytool）…</button>
+  <button class="btn" id="demoBtn">試用示範專案</button>
+  <button class="btn danger" id="forgetBtn">從這部手機移除專案資料</button>
+  <div class="note">專案檔由專案負責人另外提供。檔案只在這部手機上讀取，存在這個瀏覽器裏供離線使用，不會上傳。</div>
+
+  <h4>顯示</h4>
+  <label class="row">底圖<input type="checkbox" data-layer="under" /></label>
+  <label class="row">電纜<input type="checkbox" data-layer="cable" /></label>
+  <label class="row">天線<input type="checkbox" data-layer="ant" /></label>
+  <label class="row">Coupler／Splitter／訊號源<input type="checkbox" data-layer="dev" /></label>
+  <label class="row">TestPoint<input type="checkbox" data-layer="tp" /></label>
+  <label class="row">名稱<input type="checkbox" data-layer="label" /></label>
+  <label class="row">走過的路線<input type="checkbox" data-layer="trail" /></label>
+
+  <h4>定位設定</h4>
+  <label class="row" style="display:block">步長 <b id="stepVal"></b><input type="range" id="stepLen" min="0.40" max="1.00" step="0.01" /></label>
+  <div class="row" style="padding:8px 2px">步伐偵測靈敏度</div>
+  <div class="seg" id="sensSeg"><button data-sens="low">低</button><button data-sens="mid">中</button><button data-sens="high">高</button></div>
+  <div class="row" style="padding:12px 2px 8px">方向來源</div>
+  <div class="seg" id="srcSeg"><button data-src="compass">指南針</button><button data-src="gyro">陀螺儀</button></div>
+  <div class="note" style="margin-top:6px">指南針：校準一次就記住；大量鋼結構附近可能偏差。陀螺儀：不受鋼結構影響，但每次開始定位都要重新校準。</div>
+  <button class="btn" id="clearTrail">清除走過的路線</button>
+
+  <h4>使用方法</h4>
+  <ol>
+    <li>選樓層。</li>
+    <li>按 <b>設定位置</b>，在圖上點你現在站的位置。</li>
+    <li>按 <b>開始定位</b>，允許使用「動作與方向」。</li>
+    <li>按 <b>校準方向</b>：拿着手機面向一個看得見的地方（門口、柱、天線），在圖上點它。</li>
+    <li>走路時藍點跟着你移動。兩指縮放、旋轉地圖；右上指南針按鈕切換「圖紙向上／跟隨方向」。</li>
+    <li>走偏了：<b>長按</b>地圖上你真正的位置；或點一支天線 › <b>我在這裏</b>。修正後會提示是否調整方向和步長。</li>
+    <li>搜尋天線、TestPoint 名稱，按 <b>導航</b> 會顯示距離和方向。</li>
+  </ol>
+  <div class="note">室內收不到衛星 GPS，位置是由步數和方向推算的：走得越遠誤差越大，看到明顯的位置就修正一次。搭電梯、扶手電梯時不會計步，到了另一層要選樓層並確認位置。</div>
+
+  <h4>其他</h4>
+  <a class="btn" href="../index.html">開啟 RayTool Layout 工具</a>
+  <div class="note" id="offlineNote"></div>
+</aside>
+
+<div id="welcome" hidden>
+  <p class="brand">Ray<span>Tool</span> 定位</p>
+  <p>在手機上看樓層 Layout，設定你現在的位置，走路和轉身時位置會跟着移動。</p>
+  <button class="big primary" id="wOpen">開啟專案檔（.raytool）</button>
+  <button class="big" id="wDemo">試用示範專案</button>
+  <ol>
+    <li>專案檔由專案負責人另外提供，先存到手機（例如「檔案」App 或下載資料夾）。</li>
+    <li>按「開啟專案檔」選它。檔案只在這部手機上讀取，不會上傳；之後離線也能打開。</li>
+    <li>選樓層 › 設定位置 › 開始定位 › 校準方向，然後走路。</li>
+  </ol>
+</div>
+
+<div id="busy" hidden><div><i></i><span id="busyText">讀取中…</span></div></div>
+<!-- off screen, not display:none: some phones will not open a hidden file input -->
+<input id="file" type="file" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0" tabindex="-1" aria-hidden="true" />
+
+<script src="../vendor/pdf.min.js"></script>
+<script src="gps.js"></script>
+</body>
+</html>
