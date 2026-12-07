@@ -56,7 +56,7 @@
     pos: null, trail: [], leg: null, tracking: false, steps: 0, walked: 0,
     heading: null, manualHeading: null, off: { compass: null, gyro: null },
     mode: "", sel: null, target: null, arrived: false, guideT: 0,
-    walk: null, site: null, route: null, routeT: 0, offN: 0, prompted: {},
+    walk: null, site: null, route: null, routeT: 0, offN: 0, prompted: {}, stepsAll: false,
     hereF: null, // the floor you are on (looking at another floor, e.g. a search result, does not change it)
   };
   let W = innerWidth, H = innerHeight, AY = H / 2, SHEET_TOP = H;
@@ -1209,7 +1209,7 @@
       el.innerHTML = `<button class="x" data-act="stop" aria-label="停止導航">✕</button>
         <div class="guide"><svg viewBox="-12 -12 24 24" id="gArrow"><path d="M0-11L8 9 0 4.5-8 9Z" fill="#3d8bfd"/></svg>
         <div><b id="gDist">–</b><div class="sub" id="gDir"></div></div></div>
-        ${R?.ok ? `<ol class="steps" id="gSteps">${stepsHtml(R, T)}</ol><div class="sub">${routeSum(R)}</div>`
+        ${R?.ok ? `<ol class="steps${S.stepsAll ? " all" : ""}" id="gSteps" data-act="steps"${R.legs.length > 2 ? " data-more" : ""}>${stepsHtml(R, T)}</ol><div class="sub sum">${routeSum(R)}</div>`
           : R ? `<div class="sub warn">${esc(R.why)}；顯示直線方向。</div>` : !S.walk ? "" : !S.pos ? `<div class="sub warn">設定你的位置後會計算路線</div>` : ""}
         ${btns ? `<div class="btns">${btns}</div>` : ""}`;
     }
@@ -1222,15 +1222,15 @@
     return R.legs.map((L, i) => {
       if (L.type === "walk") {
         const to = esc(L.to.kind === "goal" ? shortName(T.label || "目標") : L.to.name);
-        return `<li data-leg="${i}">${esc(L.f)}：${L.m < 1.5 ? "在 " + to + " 旁" : `步行 ${fmtM(L.m)} 到 ${to}`}</li>`;
+        return `<li value="${i + 1}" data-leg="${i}">${esc(L.f)}：${L.m < 1.5 ? "在 " + to + " 旁" : `步行 ${fmtM(L.m)} 到 ${to}`}</li>`;
       }
-      return `<li data-leg="${i}">${L.type === "lift" ? "搭" : "經"}${esc(L.name)}${L.up ? "上" : "落"}到 <b>${esc(L.to)}</b></li>`;
+      return `<li value="${i + 1}" data-leg="${i}">${L.type === "lift" ? "搭" : "經"}${esc(L.name)}${L.up ? "上" : "落"}到 <b>${esc(L.to)}</b></li>`;
     }).join("");
   }
   function routeSum(R) {
     const st = R.legs.filter((L) => L.type === "stair").reduce((a, L) => a + L.levels, 0), lf = R.legs.filter((L) => L.type === "lift").length;
     const wall = R.legs.some((L) => L.type === "walk" && L.wall.some(Boolean));
-    return `共步行 ${fmtM(R.walk_m)}${st ? ` · 樓梯 ${st} 層` : ""}${lf ? ` · 電梯 ${lf} 程` : ""}${wall ? " · 虛線：圖上看不到門口的地方" : ""}`;
+    return `共步行 ${fmtM(R.walk_m)}${st ? ` · 樓梯 ${st} 層` : ""}${lf ? ` · 電梯 ${lf} 程` : ""}${wall ? " · 虛線＝圖上沒畫門口" : ""}`;
   }
   // the route from where you are: the arrow points 6 m ahead along it; at its stair or lift, a prompt for the next floor
   function guideRoute() {
@@ -1246,7 +1246,7 @@
     dist.textContent = fmtM(RN.left);
     dir.textContent = (words ? "往" + words + " · " : "") + "到 " + end + (RN.off > 6 ? " · 你不在路線上" : "");
     if (arrow) { arrow.style.opacity = 1; arrow.style.transform = `rotate(${brg + S.view.r / D2R}deg)`; }
-    for (const li of document.querySelectorAll("#gSteps li")) li.classList.toggle("now", +li.dataset.leg === RN.li);
+    for (const li of document.querySelectorAll("#gSteps li")) { const k = +li.dataset.leg; li.classList.toggle("now", k === RN.li); li.classList.toggle("next", k === RN.li + 1); }
     if (next) {
       const near = RN.left < 5 || Math.hypot(S.pos.x - next.at[0], S.pos.y - next.at[1]) * mpu < 5;
       if (near && !S.prompted[RN.li]) {
@@ -1279,12 +1279,16 @@
     if (a === "close") S.sel = null;
     else if (a === "stop") { S.target = null; S.route = null; banner(null); }
     else if (a === "go" && it) {
-      S.target = it; S.sel = null; S.arrived = false; S.route = null; banner(null);
+      S.target = null; S.sel = null; S.arrived = false; S.route = null; banner(null);
       // looking at another floor than the one you are on: back to yours, the route starts where you are
       const hf = S.hereF;
-      if (hf && hf !== S.floor && S.pack.catalog[hf] && store.get("pos." + S.key, {})[hf]) { await openFloor(hf); toast(`由你所在的 ${hf} 出發`); }
+      let opening = null; // the drawing of your floor comes while the route is planned
+      if (hf && hf !== S.floor && S.pack.catalog[hf] && store.get("pos." + S.key, {})[hf]) { opening = openFloor(hf); toast(`由你所在的 ${hf} 出發`); }
+      S.target = it;
       if (!S.pos) toast("先設定你的位置，才會顯示路線、距離和方向"); else { setFollow(true); if (S.walk) await startRoute(); }
+      if (opening) await opening;
     }
+    else if (a === "steps") { S.stepsAll = b.classList.toggle("all"); layoutSheet(); return; }
     else if (a === "transfer") { await takeTransfer(); return; }
     else if (a === "replan") { await startRoute(); return; }
     else if (a === "here" && it) { S.sel = null; setPosition(it.x, it.y, `位置已設在 ${shortName(it.label || "這裏")}`, true); }
