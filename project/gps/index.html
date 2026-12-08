@@ -199,6 +199,7 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
   <button class="iconBtn x" id="menuClose" aria-label="關閉">✕</button>
   <h2>RayTool 定位</h2>
   <div class="note" id="menuProj">未開啟專案</div>
+  <div class="note" id="menuVer"></div>
 
   <h4>專案</h4>
   <button class="btn" id="siteBtn" hidden>載入／更新專案（需要密碼）</button>
@@ -230,7 +231,7 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
   <div class="row" style="padding:12px 2px 8px">方向來源</div>
   <div class="seg" id="srcSeg"><button data-src="compass">指南針</button><button data-src="gyro">陀螺儀</button></div>
   <div class="note" id="senNote"></div>
-  <div class="note" style="margin-top:6px">指南針：校準一次就記住；大量鋼結構附近可能偏差。陀螺儀：不受鋼結構影響，但每次開始定位都要重新校準。</div>
+  <div class="note" style="margin-top:6px">指南針：校準一次就記住；大量鋼結構附近可能偏差（iPhone 開始定位後轉身兩三次，方向就主要跟陀螺儀，偏得少）。陀螺儀：不受鋼結構影響，但每次開始定位都要重新校準。</div>
   <button class="btn" id="clearTrail">清除走過的路線</button>
 
   <h4>使用方法</h4>
@@ -276,7 +277,7 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
 <input id="file" type="file" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0" tabindex="-1" aria-hidden="true" />
 
 <script src="../vendor/pdf.min.js"></script>
-<script src="route.js"></script>
-<script src="gps.js"></script>
+<script src="route.js?v=20261208c"></script>
+<script src="gps.js?v=20261208c"></script>
 </body>
 </html>

@@ -3,7 +3,7 @@
    Only the GPS page's own files and pdf.js are handled; every other request (the Layout tool) goes to the network as usual.
    The project data is not here: the page keeps it in IndexedDB (the encrypted copy on the site, ../../gps/, is outside this
    folder and goes to the network). */
-const CACHE = "raytool-gps-v2";
+const CACHE = "raytool-gps-v3";
 const CORE = ["./", "./index.html", "./gps.js", "./route.js", "./manifest.webmanifest", "./icon-192.png", "../vendor/pdf.min.js", "../vendor/pdf.worker.min.js"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(CORE)).then(() => self.skipWaiting()));
@@ -21,7 +21,9 @@ self.addEventListener("fetch", (e) => {
   const here = new URL("./", self.location.href).pathname, vendor = new URL("../vendor/pdf.", self.location.href).pathname;
   if (!url.pathname.startsWith(here) && !url.pathname.startsWith(vendor)) return;
   const cached = () => caches.match(req, { ignoreSearch: true }).then((r) => r || (req.mode === "navigate" ? caches.match("./index.html") : undefined));
-  const net = fetch(req).then((r) => {
+  // always asked of the server (a 304 when nothing changed), not the browser's own 10-minute copy: a new version is used
+  // on the next load (user 2026-12-08: the phone still ran the old direction code after the fix was published)
+  const net = fetch(req.mode === "navigate" ? new Request(req.url, { cache: "no-cache", credentials: "same-origin" }) : new Request(req, { cache: "no-cache" })).then((r) => {
     if (r.ok && r.type === "basic") { const copy = r.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
     return r;
   });

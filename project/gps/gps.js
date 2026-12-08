@@ -19,6 +19,7 @@
 (() => {
   "use strict";
   const $ = (s) => document.querySelector(s);
+  const VERSION = "2026-12-08c"; // shown in the menu (index.html loads gps.js?v= the same, so a phone fetches the new file)
   const D2R = Math.PI / 180;
   const norm360 = (a) => ((a % 360) + 360) % 360;
   const norm180 = (a) => { a = norm360(a); return a > 180 ? a - 360 : a; };
@@ -915,29 +916,80 @@
     const r = D2R, cb = Math.cos(b * r), e = -Math.sin(a * r) * cb, n = Math.cos(a * r) * cb;
     return { h: norm360(Math.atan2(e, n) / r), k: Math.hypot(e, n) };
   }
-  const SEN = { abs: null, absT: 0, rel: null, relT: 0, motionT: 0, hv: null, src: null, hasAbsEvent: false, icd: null, top: null };
+  const SEN = { abs: null, absT: 0, rel: null, relT: 0, motionT: 0, hv: null, src: null, hasAbsEvent: false };
+  // the iPhone's compass frame, learnt anew each time 開始定位 is pressed (see iosFrame)
+  const resetIOS = () => Object.assign(SEN, { icd: null, icdN: 0, top: null, topT: 0, flip: 0, sense: 0, agree: 0, against: 0, v: null, q: [], cmp: null, acc: null });
+  resetIOS();
   function onOrient(e) {
     if (e.alpha == null) return;
-    const now = performance.now(), b = e.beta || 0, g = e.gamma || 0, h = forward(e.alpha, b, g, screenAngle());
+    const ios = Number.isFinite(e.webkitCompassHeading), a = ios && SEN.flip ? norm360(-e.alpha) : e.alpha;
+    const now = performance.now(), b = e.beta || 0, g = e.gamma || 0, h = forward(a, b, g, screenAngle());
     SEN.tilt = Math.acos(Math.max(-1, Math.min(1, Math.cos(b * D2R) * Math.cos(g * D2R)))) / D2R;
-    if (Number.isFinite(e.webkitCompassHeading) && e.webkitCompassHeading >= 0) {
-      SEN.ios = true;
-      // iOS: webkitCompassHeading is where the TOP of the phone points. With the phone held up in front of you (pointing
-      // it at something) the top points at the sky, and tipped a little past upright it points behind you: the heading
-      // turned round front to back (user 2026-12-08, iPhone: 南北調轉了、沒法設定). So the compass only says how the gyro
-      // frame of alpha sits against north (while the phone is not upright, and not turning fast: the compass lags);
-      // the way you face is the phone's whole rotation in that frame, upright or flat
-      const t = topOf(e.alpha, b), turning = SEN.top != null && Math.abs(norm180(t.h - SEN.top)) > 0.8;
-      SEN.top = t.h;
-      if (t.k > 0.3) {
-        const d = norm360(e.webkitCompassHeading - t.h);
-        if (SEN.icd == null) SEN.icd = d;
-        else if (!turning) SEN.icd = norm360(SEN.icd + norm180(d - SEN.icd) * 0.03 * Math.min(1, (t.k - 0.3) / 0.4));
-      }
-      if (SEN.icd != null) { SEN.abs = norm360(h + SEN.icd); SEN.absT = now; }
-    } else if (e.absolute === true && !SEN.hasAbsEvent) { SEN.abs = h; SEN.absT = now; }
+    if (ios) { SEN.ios = true; if (iosFrame(e, a, b, g, h, now)) return; } // alpha just mirrored: from the next reading
+    else if (e.absolute === true && !SEN.hasAbsEvent) { SEN.abs = h; SEN.absT = now; }
     SEN.rel = h; SEN.relT = now;
     headingChanged();
+  }
+  // iPhone. webkitCompassHeading is where the TOP of the phone points (CoreLocation, portrait), so it means something
+  // only while the phone lies flat or leans back toward you: held up in front of you the top points at the sky, and
+  // tipped past upright it points behind you (user 2026-12-08, iPhone: 南北調轉了、沒法設定). The way you face is the
+  // phone's whole rotation (alpha/beta/gamma: a gyro frame that starts anywhere; WebKit takes them from CoreMotion's
+  // yaw / pitch / roll), and the compass only says how that frame sits against north (icd). It is learnt quickly at
+  // first, then, once the gyro and the compass have been seen turning the same way, slowly: indoors, steel bends the
+  // compass by tens of degrees from place to place (user 2026-12-08: 向右上走，顯示是向右下走); the gyro does not
+  // care, and drifts only a little a minute.
+  function iosFrame(e, a, b, g, h, now) {
+    const t = topOf(a, b), dt = SEN.topT ? clamp((now - SEN.topT) / 1000, 1 / 60, 0.2) : 1 / 60;
+    const turning = SEN.top != null && Math.abs(norm180(t.h - SEN.top)) / dt > 45; // the compass lags a turn
+    SEN.top = t.h; SEN.topT = now;
+    const c = e.webkitCompassHeading, acc = Number(e.webkitCompassAccuracy), cb = Math.cos(b * D2R);
+    SEN.cmp = c >= 0 && !(acc < 0) ? c : null; SEN.acc = acc;
+    // the compass is used with the top of the phone ahead of you and the screen facing up (tilted less than ~70°)
+    if (SEN.cmp != null && cb > 0.3 && cb * Math.cos(g * D2R) > 0.3) {
+      if (!SEN.sense && checkSense(t.h, c, now)) return true;
+      const d = norm360(c - t.h);
+      if (SEN.icd == null) SEN.icd = d;
+      else if (!turning) {
+        const tau = SEN.sense === 1 && SEN.icdN > 120 ? 60 : 0.5; // seconds
+        const w = (1 - Math.exp(-dt / tau)) * Math.min(1, (cb - 0.3) / 0.4) * (acc > 15 ? 15 / acc : 1);
+        SEN.icd = norm360(SEN.icd + norm180(d - SEN.icd) * w);
+      }
+      SEN.icdN++;
+    }
+    if (SEN.icd != null) { SEN.abs = norm360(h + SEN.icd); SEN.absT = now; }
+    return false;
+  }
+  // The gyro frame and the compass must turn the same way. W3C alpha turns anticlockwise, and so does Safari's as far as
+  // is known (CoreMotion's yaw); a phone turning it the other way would mirror the arrow (left and right kept, front and
+  // back swapped). So each turn of the body is checked, from where both had settled before it (still for about half a
+  // second: the compass lags a turn) to where both settle after it (30° and more by the gyro, 15° by the compass): two
+  // more the same way and the gyro is trusted; three more the other way and alpha is mirrored (once; mirrored and still
+  // wrong, it goes back and the compass leads)
+  function checkSense(gh, c, now) {
+    const q = SEN.q;
+    q.push([gh, c]);
+    if (q.length > 30) q.shift();
+    if (q.length < 30) return false;
+    let g0 = 0, g1 = 0, c0 = 0, c1 = 0;
+    for (const [g, k] of q) {
+      const x = norm180(g - gh), y = norm180(k - c);
+      if (x < g0) g0 = x; if (x > g1) g1 = x; if (y < c0) c0 = y; if (y > c1) c1 = y;
+    }
+    if (g1 - g0 > 12 || c1 - c0 > 12) return false; // turning, or the compass still catching up
+    const v = SEN.v;
+    if (!v || now - v.t > 10000) { SEN.v = { t: now, g: gh, c }; return false; }
+    const dg = norm180(gh - v.g), dc = norm180(c - v.c);
+    if (Math.abs(dg) < 30 || Math.abs(dc) < 15 || Math.abs(dg) > 150 || Math.abs(dc) > 150) return false;
+    SEN.v = { t: now, g: gh, c };
+    if (Math.sign(dg) === Math.sign(dc)) SEN.agree++; else SEN.against++;
+    if (SEN.agree - SEN.against >= 2) SEN.sense = 1;
+    else if (SEN.against - SEN.agree >= 3) {
+      const flip = SEN.flip ? 0 : 1;
+      resetIOS(); SEN.flip = flip; if (!flip) SEN.sense = -1;
+      S.off.gyro = null; SEN.hv = null; // the gyro heading has changed: line it up with the compass again
+      return true;
+    }
+    return false;
   }
   function onAbs(e) {
     if (e.alpha == null) return;
@@ -1043,7 +1095,7 @@
     addEventListener("devicemotion", onMotion);
     addEventListener("deviceorientation", onOrient);
     if ("ondeviceorientationabsolute" in window) addEventListener("deviceorientationabsolute", onAbs);
-    S.tracking = true; STEP.f = null; S.steps = 0; S.walked = 0; SEN.icd = SEN.top = null;
+    S.tracking = true; STEP.f = null; S.steps = 0; S.walked = 0; resetIOS();
     keepAwake(true); updateTrack(); updateStat(); requestDraw();
     setTimeout(() => { if (S.tracking && !SEN.motionT) toast("收不到動作感應器的資料，這部裝置或瀏覽器可能不支援；可以長按地圖手動移動位置。", null, 8000); }, 2500);
     if (!S.pos && S.mode !== "setpos") { toast("在圖上點你現在站的位置"); setMode("setpos"); }
@@ -1053,7 +1105,7 @@
     removeEventListener("devicemotion", onMotion);
     removeEventListener("deviceorientation", onOrient);
     removeEventListener("deviceorientationabsolute", onAbs);
-    S.tracking = false; SEN.abs = SEN.rel = null; SEN.hv = null; SEN.icd = SEN.top = null; S.heading = S.manualHeading;
+    S.tracking = false; SEN.abs = SEN.rel = null; SEN.hv = null; resetIOS(); S.heading = S.manualHeading;
     if (S.rotMode === "heading") setRotMode("plan");
     keepAwake(false); updateTrack(); updateStat(); requestDraw();
   }
@@ -1470,6 +1522,7 @@
     $("#stepLen").value = CFG.step; $("#stepVal").textContent = CFG.step.toFixed(2) + " m";
     for (const b of document.querySelectorAll("[data-sens]")) b.classList.toggle("on", b.dataset.sens === CFG.sens);
     for (const b of document.querySelectorAll("[data-src]")) b.classList.toggle("on", b.dataset.src === CFG.source);
+    const ver = $("#menuVer"); if (ver) ver.textContent = "版本 " + VERSION;
     $("#menuProj").textContent = S.pack ? `${S.pack.name} · ${Object.keys(S.pack.catalog).length} 層${S.cached ? " · 已存在這部手機" : ""}` : "未開啟專案";
   }
   // what the sensors say, while the menu is open (to check the direction on the phone)
@@ -1479,8 +1532,10 @@
     if (!el) return;
     if (!S.tracking) { el.textContent = "感應器：未開始定位"; return; }
     if (!src) { el.textContent = "感應器：收不到方向資料"; return; }
+    const ios = !SEN.ios ? "" : ` · iPhone 指南針 ${SEN.cmp != null ? Math.round(SEN.cmp) + "°" + (SEN.acc > 0 ? `（±${Math.round(SEN.acc)}°）` : "") : "沒有讀數"} · `
+      + (SEN.flip ? "陀螺儀轉向相反，已改正" : SEN.sense === 1 ? "陀螺儀已核對，方向主要跟陀螺儀" : SEN.sense === -1 ? "陀螺儀和指南針對不上，跟指南針" : "轉身兩三次後核對陀螺儀");
     el.textContent = `感應器：${src === "compass" ? "指南針" : "陀螺儀"}${calibrated(src) ? "（已校準）" : "（未校準）"} · 方向 ${Math.round(S.heading ?? 0)}°`
-      + (SEN.tilt != null ? ` · 手機離水平 ${Math.round(SEN.tilt)}°` : "") + (SEN.ios && src === "compass" ? " · iPhone 指南針按陀螺儀轉" : "");
+      + (SEN.tilt != null ? ` · 手機離水平 ${Math.round(SEN.tilt)}°` : "") + ios;
   }
   const openMenu = () => { syncMenu(); senNote(); clearInterval(senT); senT = setInterval(senNote, 500); $("#menu").hidden = $("#menuBack").hidden = false; };
   function closeMenu() { clearInterval(senT); $("#menu").hidden = $("#menuBack").hidden = true; }
@@ -1595,5 +1650,5 @@
     showWelcome(false);
     site.then(gotSite);
   })();
-  window.RayGPS = { S, CFG, toWorld, toScreen, forward, parsePack, onStep, setPosition, turn, openFloor, planRoute, routeNow, takeTransfer, requestDraw };
+  window.RayGPS = { S, CFG, SEN, toWorld, toScreen, forward, parsePack, onStep, setPosition, turn, openFloor, planRoute, routeNow, takeTransfer, requestDraw };
 })();
