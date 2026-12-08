@@ -229,6 +229,7 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
   <div class="seg" id="sensSeg"><button data-sens="low">低</button><button data-sens="mid">中</button><button data-sens="high">高</button></div>
   <div class="row" style="padding:12px 2px 8px">方向來源</div>
   <div class="seg" id="srcSeg"><button data-src="compass">指南針</button><button data-src="gyro">陀螺儀</button></div>
+  <div class="note" id="senNote"></div>
   <div class="note" style="margin-top:6px">指南針：校準一次就記住；大量鋼結構附近可能偏差。陀螺儀：不受鋼結構影響，但每次開始定位都要重新校準。</div>
   <button class="btn" id="clearTrail">清除走過的路線</button>
 
@@ -237,7 +238,7 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
     <li>選樓層。</li>
     <li>按 <b>設定位置</b>，在圖上點你現在站的位置。</li>
     <li>按 <b>開始定位</b>，允許使用「動作與方向」。</li>
-    <li>按 <b>校準方向</b>：拿着手機面向一個看得見的地方（門口、柱、天線），在圖上點它。</li>
+    <li>按 <b>校準方向</b>：人和手機一起面向一個看得見的地方（門口、柱、天線），在圖上點它。扇形指向身後就按「前後對調」。</li>
     <li>走路時藍點跟着你移動。兩指縮放、旋轉地圖；右上指南針按鈕切換「圖紙向上／跟隨方向」。</li>
     <li>走偏了：<b>長按</b>地圖上你真正的位置；或點一支天線 › <b>我在這裏</b>。修正後會提示是否調整方向和步長。</li>
     <li>搜尋天線、TestPoint 名稱，按 <b>導航到這裏</b>：藍線是路線（包括樓梯和電梯），卡片列出每一步；箭嘴指向前面的路。</li>

@@ -56,7 +56,7 @@
     pos: null, trail: [], leg: null, tracking: false, steps: 0, walked: 0,
     heading: null, manualHeading: null, off: { compass: null, gyro: null },
     mode: "", sel: null, target: null, arrived: false, guideT: 0,
-    walk: null, site: null, route: null, routeT: 0, offN: 0, prompted: {}, stepsAll: false,
+    walk: null, site: null, route: null, routeT: 0, offN: 0, prompted: {}, stepsAll: false, calPending: null,
     hereF: null, // the floor you are on (looking at another floor, e.g. a search result, does not change it)
   };
   let W = innerWidth, H = innerHeight, AY = H / 2, SHEET_TOP = H;
@@ -316,7 +316,7 @@
       S.walk = /^raytool-gps-walk\/2$/.test(p.walk?.format || "") ? p.walk : null;
       S.site = p.site || null;
       walkToWorker();
-      S.off = { compass: store.get("off." + S.key, {}).compass ?? null, gyro: null };
+      S.off = { compass: store.get("off2." + S.key, {}).compass ?? null, gyro: null };
       S.hereF = store.get("here." + S.key, null);
       SEN.hv = null;
       const bytes = p.pdf instanceof Uint8Array ? p.pdf : p.pdf ? new Uint8Array(p.pdf) : null;
@@ -903,14 +903,38 @@
     const s = Math.sin(scr * r), c = Math.cos(scr * r), e = s * X[0] + c * Y[0] - Z[0], n = s * X[1] + c * Y[1] - Z[1];
     return norm360(Math.atan2(e, n) / r);
   }
-  const screenAngle = () => (screen.orientation && Number.isFinite(screen.orientation.angle) ? screen.orientation.angle : Number(window.orientation) || 0);
-  const SEN = { abs: null, absT: 0, rel: null, relT: 0, motionT: 0, hv: null, src: null, hasAbsEvent: false };
+  // how the page sits on the phone: 90 = turned anticlockwise (its top along the phone's right edge). window.orientation
+  // first: iOS 16.4+ gives screen.orientation.angle the other way round in landscape (WebKit bug 254863)
+  const screenAngle = () => {
+    const o = Number(window.orientation);
+    if (Number.isFinite(o)) return norm360(o);
+    return screen.orientation && Number.isFinite(screen.orientation.angle) ? screen.orientation.angle : 0;
+  };
+  // where the phone's top points in the frame of alpha/beta/gamma, and how level it is (1 flat, 0 upright)
+  function topOf(a, b) {
+    const r = D2R, cb = Math.cos(b * r), e = -Math.sin(a * r) * cb, n = Math.cos(a * r) * cb;
+    return { h: norm360(Math.atan2(e, n) / r), k: Math.hypot(e, n) };
+  }
+  const SEN = { abs: null, absT: 0, rel: null, relT: 0, motionT: 0, hv: null, src: null, hasAbsEvent: false, icd: null, top: null };
   function onOrient(e) {
     if (e.alpha == null) return;
     const now = performance.now(), b = e.beta || 0, g = e.gamma || 0, h = forward(e.alpha, b, g, screenAngle());
+    SEN.tilt = Math.acos(Math.max(-1, Math.min(1, Math.cos(b * D2R) * Math.cos(g * D2R)))) / D2R;
     if (Number.isFinite(e.webkitCompassHeading) && e.webkitCompassHeading >= 0) {
-      // iOS: the compass heading is for portrait; turn it by what the screen angle changes
-      SEN.abs = norm360(e.webkitCompassHeading + (h - forward(e.alpha, b, g, 0))); SEN.absT = now;
+      SEN.ios = true;
+      // iOS: webkitCompassHeading is where the TOP of the phone points. With the phone held up in front of you (pointing
+      // it at something) the top points at the sky, and tipped a little past upright it points behind you: the heading
+      // turned round front to back (user 2026-12-08, iPhone: 南北調轉了、沒法設定). So the compass only says how the gyro
+      // frame of alpha sits against north (while the phone is not upright, and not turning fast: the compass lags);
+      // the way you face is the phone's whole rotation in that frame, upright or flat
+      const t = topOf(e.alpha, b), turning = SEN.top != null && Math.abs(norm180(t.h - SEN.top)) > 0.8;
+      SEN.top = t.h;
+      if (t.k > 0.3) {
+        const d = norm360(e.webkitCompassHeading - t.h);
+        if (SEN.icd == null) SEN.icd = d;
+        else if (!turning) SEN.icd = norm360(SEN.icd + norm180(d - SEN.icd) * 0.03 * Math.min(1, (t.k - 0.3) / 0.4));
+      }
+      if (SEN.icd != null) { SEN.abs = norm360(h + SEN.icd); SEN.absT = now; }
     } else if (e.absolute === true && !SEN.hasAbsEvent) { SEN.abs = h; SEN.absT = now; }
     SEN.rel = h; SEN.relT = now;
     headingChanged();
@@ -931,8 +955,17 @@
   function headingChanged() {
     const src = source();
     if (!src) return;
-    // the gyro frame starts anywhere: line it up with a calibrated compass when there is one
+    // calibrated before 開始定位 (no sensor then): that direction is the calibration, the newest one
+    if (S.calPending != null) {
+      S.off[src] = norm360(S.calPending - rawOf(src)); S.calPending = null;
+      if (src === "compass") { store.set("off2." + S.key, { compass: S.off.compass }); S.off.gyro = null; }
+    }
+    // the gyro frame starts anywhere: line it up with a calibrated compass when there is one, and the other way round
+    // (an iPhone held upright from the start has no compass yet; calibrated on the gyro, the compass then follows it)
     if (src === "gyro" && S.off.gyro == null && SEN.abs != null && S.off.compass != null) S.off.gyro = norm360(SEN.abs + S.off.compass - SEN.rel);
+    if (src === "compass" && S.off.compass == null && SEN.rel != null && S.off.gyro != null) {
+      S.off.compass = norm360(SEN.rel + S.off.gyro - SEN.abs); store.set("off2." + S.key, { compass: S.off.compass });
+    }
     const h = norm360(rawOf(src) + (S.off[src] ?? 0)), x = Math.sin(h * D2R), y = Math.cos(h * D2R);
     if (!SEN.hv || SEN.src !== src) SEN.hv = [x, y]; else { SEN.hv[0] += (x - SEN.hv[0]) * 0.25; SEN.hv[1] += (y - SEN.hv[1]) * 0.25; }
     SEN.src = src;
@@ -946,9 +979,12 @@
     const src = source();
     if (src) {
       S.off[src] = norm360((S.off[src] ?? 0) + d);
-      if (src === "compass") store.set("off." + S.key, { compass: S.off.compass });
+      if (src === "compass") store.set("off2." + S.key, { compass: S.off.compass });
       SEN.hv = null; headingChanged();
-    } else { S.manualHeading = norm360((S.manualHeading ?? 0) + d); S.heading = S.manualHeading; requestDraw(); }
+    } else {
+      S.manualHeading = norm360((S.manualHeading ?? 0) + d); S.heading = S.manualHeading; requestDraw();
+      if (S.calPending != null) S.calPending = S.manualHeading;
+    }
     updateStat();
   }
   // 校準方向: the user faces a place and taps it; the direction from the dot to it is where the phone points
@@ -957,11 +993,12 @@
     const b = norm360(Math.atan2(x - S.pos.x, -(y - S.pos.y)) / D2R), src = source();
     if (src) {
       S.off[src] = norm360(b - rawOf(src));
-      if (src === "compass") { store.set("off." + S.key, { compass: S.off.compass }); S.off.gyro = null; }
+      if (src === "compass") { store.set("off2." + S.key, { compass: S.off.compass }); S.off.gyro = null; }
       SEN.hv = null; headingChanged();
-    } else { S.manualHeading = b; S.heading = b; }
+    } else { S.manualHeading = b; S.heading = b; S.calPending = b; }
     updateStat(); requestDraw();
-    banner("方向已校準。藍色扇形和你面向的方向一致嗎？可以微調，或再點一次圖重新校準。", [["↺ 5°", () => turn(-5)], ["↻ 5°", () => turn(5)], ["完成", () => setMode("")]]);
+    banner("方向已校準。藍色扇形和你面向的方向一致嗎？可以微調，或再點一次圖重新校準。",
+      [["↺ 5°", () => turn(-5)], ["↻ 5°", () => turn(5)], ["前後對調", () => turn(180)], ["完成", () => setMode("")]]);
   }
 
   // steps from the accelerometer: the size of the acceleration, a light smoothing and a slow running mean; a rise above
@@ -1006,7 +1043,7 @@
     addEventListener("devicemotion", onMotion);
     addEventListener("deviceorientation", onOrient);
     if ("ondeviceorientationabsolute" in window) addEventListener("deviceorientationabsolute", onAbs);
-    S.tracking = true; STEP.f = null; S.steps = 0; S.walked = 0;
+    S.tracking = true; STEP.f = null; S.steps = 0; S.walked = 0; SEN.icd = SEN.top = null;
     keepAwake(true); updateTrack(); updateStat(); requestDraw();
     setTimeout(() => { if (S.tracking && !SEN.motionT) toast("收不到動作感應器的資料，這部裝置或瀏覽器可能不支援；可以長按地圖手動移動位置。", null, 8000); }, 2500);
     if (!S.pos && S.mode !== "setpos") { toast("在圖上點你現在站的位置"); setMode("setpos"); }
@@ -1016,7 +1053,7 @@
     removeEventListener("devicemotion", onMotion);
     removeEventListener("deviceorientation", onOrient);
     removeEventListener("deviceorientationabsolute", onAbs);
-    S.tracking = false; SEN.abs = SEN.rel = null; SEN.hv = null; S.heading = S.manualHeading;
+    S.tracking = false; SEN.abs = SEN.rel = null; SEN.hv = null; SEN.icd = SEN.top = null; S.heading = S.manualHeading;
     if (S.rotMode === "heading") setRotMode("plan");
     keepAwake(false); updateTrack(); updateStat(); requestDraw();
   }
@@ -1157,7 +1194,7 @@
     $("#setPos").classList.toggle("active", m === "setpos");
     $("#calib").classList.toggle("active", m === "calib");
     if (m === "setpos") banner("在圖上點你現在站的位置（之後也可以隨時長按地圖修正）", [["取消", () => setMode("")]]);
-    else if (m === "calib") banner("拿着手機面向一個看得見的地方（門口、柱、天線），然後在圖上點它。", [["取消", () => setMode("")]]);
+    else if (m === "calib") banner("人和手機一起面向一個看得見的地方（門口、柱、天線），手機平拿或豎起都可以，然後在圖上點它。", [["取消", () => setMode("")]]);
     else banner(null);
   }
   function updateStat() {
@@ -1435,8 +1472,18 @@
     for (const b of document.querySelectorAll("[data-src]")) b.classList.toggle("on", b.dataset.src === CFG.source);
     $("#menuProj").textContent = S.pack ? `${S.pack.name} · ${Object.keys(S.pack.catalog).length} 層${S.cached ? " · 已存在這部手機" : ""}` : "未開啟專案";
   }
-  const openMenu = () => { syncMenu(); $("#menu").hidden = $("#menuBack").hidden = false; };
-  function closeMenu() { $("#menu").hidden = $("#menuBack").hidden = true; }
+  // what the sensors say, while the menu is open (to check the direction on the phone)
+  let senT = 0;
+  function senNote() {
+    const el = $("#senNote"), src = source();
+    if (!el) return;
+    if (!S.tracking) { el.textContent = "感應器：未開始定位"; return; }
+    if (!src) { el.textContent = "感應器：收不到方向資料"; return; }
+    el.textContent = `感應器：${src === "compass" ? "指南針" : "陀螺儀"}${calibrated(src) ? "（已校準）" : "（未校準）"} · 方向 ${Math.round(S.heading ?? 0)}°`
+      + (SEN.tilt != null ? ` · 手機離水平 ${Math.round(SEN.tilt)}°` : "") + (SEN.ios && src === "compass" ? " · iPhone 指南針按陀螺儀轉" : "");
+  }
+  const openMenu = () => { syncMenu(); senNote(); clearInterval(senT); senT = setInterval(senNote, 500); $("#menu").hidden = $("#menuBack").hidden = false; };
+  function closeMenu() { clearInterval(senT); $("#menu").hidden = $("#menuBack").hidden = true; }
   $("#menuBtn").onclick = openMenu;
   $("#menuClose").onclick = closeMenu;
   $("#menuBack").onclick = closeMenu;
@@ -1455,7 +1502,7 @@
   $("#forgetBtn").onclick = async () => {
     if (!confirm("從這部手機移除已存的專案資料（樓層、底圖、位置和密碼）？")) return;
     try { await idbDel("pack"); } catch (e) {}
-    try { for (const k of Object.keys(localStorage)) if (/^raytool-gps\.((pos|floor|off|here)\.|sitepw$)/.test(k)) localStorage.removeItem(k); } catch (e) {}
+    try { for (const k of Object.keys(localStorage)) if (/^raytool-gps\.((pos|floor|off2?|here)\.|sitepw$)/.test(k)) localStorage.removeItem(k); } catch (e) {}
     location.reload();
   };
   // the project on the site (password)
