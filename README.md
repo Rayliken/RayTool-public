@@ -8,10 +8,15 @@ address) in Chrome or Edge.
 
 ## Start
 
+- **Project password:** opened from this repository's GitHub Pages address, the tool asks for the project password
+  (ask the project owner; the same as for the phone page). It downloads the project kept here (all floors and the CAD
+  drawing, about 55 MB) and decrypts it in the browser, which keeps a copy, so later visits open it without the
+  password. When a newer copy is uploaded, a note offers 更新. **檔案 › 載入網上專案（密碼）…** shows the password box again.
 - **檔案 › 開啟樓層 JSON…** opens a floor model; **開啟全專案（.raytool）…** opens a whole project someone shared with you.
 - Or start from a PDF floor plan: open it as the underlay, calibrate the scale (**校準比例**, K), then draw.
 - Tools: 選取／移動 (V), 畫電纜 (L), 插入元件 (C), 插入天線 (A), 設為訊號源 (S), 點 TestPoint (P), 校準比例 (K);
-  T turns all labels on / off. Select a cable to drag its bend points (double-click a handle to remove one, double-click
+  T turns all labels on / off; Y turns the yellow CAD marks on / off (a cable name that is not on the CAD drawing, or is
+  used twice), for all floors. Select a cable to drag its bend points (double-click a handle to remove one, double-click
   the cable to add one).
 - Work is kept in the browser; use **儲存樓層 JSON** / **儲存全專案** to keep a file.
 
@@ -26,6 +31,6 @@ across floors by stairs and lifts (at the stair or lift, tap 已到 + the floor)
 ## Notes
 
 - The tool holds no project data, drawings or results. `gps/site.json` and `gps/site-*.bin` are one project for the
-  phone page, encrypted (AES-256-GCM, key from the password by PBKDF2-SHA256, 600 000 rounds): without the password
-  they cannot be read.
+  editor and the phone page, encrypted (AES-256-GCM, key from the password by PBKDF2-SHA256, 600 000 rounds): without
+  the password they cannot be read.
 - Default naming follows `PRJ-RS-<floor>-<band>-<kind>-<number>`.

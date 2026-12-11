@@ -188,7 +188,27 @@ const VIS = {
   tpb1795: 1,
   tpb1910: 1,
   tpNotes: 1,
+  cadMarks: 1,
 };
+// CAD 錯誤標黃 (cables whose name is not on the CAD drawings, names the CAD prints twice; rf-scene.js) on / off for every
+// floor (user 2026-12-11: layout 幫我設置可以關掉錯誤標識（黃色）的按鍵): one switch for the whole project, remembered in this
+// browser, so a floor's saved layer settings do not bring the marks back; the 圖層 checkbox or Y
+let CAD_MARKS_PREF = (() => {
+  try {
+    const v = localStorage.getItem("raytool.cadMarks");
+    return v === "0" ? 0 : v === "1" ? 1 : null;
+  } catch (e) {
+    return null;
+  }
+})();
+if (CAD_MARKS_PREF !== null) VIS.cadMarks = CAD_MARKS_PREF;
+function setCadMarks(on) {
+  VIS.cadMarks = CAD_MARKS_PREF = on ? 1 : 0;
+  try {
+    localStorage.setItem("raytool.cadMarks", String(CAD_MARKS_PREF));
+  } catch (e) {}
+  for (const el of document.querySelectorAll('[data-vis="cadMarks"]')) el.checked = !!on;
+}
 const edgeShown = (e) => !!VIS["cab" + e.cable];
 const edgeLabelled = (e) => !!VIS["lbl" + e.cable];
 const nodeShown = (n) =>
@@ -962,7 +982,7 @@ addEventListener("keydown", (e) => {
     (tn === "input" && !/range|checkbox|radio/.test(e.target.type || ""))
   )
     return;
-  if (tn === "select" && !"vlcasktp".includes(k0)) return;
+  if (tn === "select" && !"vlcasktpy".includes(k0)) return;
   if (tn === "select") e.target.blur();
   const k = k0;
   if (k === "escape") {
@@ -980,6 +1000,7 @@ addEventListener("keydown", (e) => {
   // P: TestPoint pin (T stays "all labels on / off"; both were T, user 2026-11-19)
   if (k === "p") setTool("testpoint");
   if (k === "t") toggleLbl();
+  if (k === "y") toggleCadMarks();
   if ((k === "delete" || k === "backspace") && sel) {
     snap();
     if (M.edges[sel.id]) delete M.edges[sel.id];
@@ -1011,6 +1032,12 @@ function toggleLbl() {
   draw();
 }
 $("#tLbl").onclick = toggleLbl;
+// Y: CAD 錯誤標黃 on / off (all floors)
+function toggleCadMarks() {
+  setCadMarks(VIS.cadMarks === 0);
+  saveViewSettings();
+  draw();
+}
 document.querySelectorAll(".cable").forEach(
   (b) =>
   (b.onclick = () => {
@@ -1024,6 +1051,7 @@ document.querySelectorAll("[data-vis]").forEach(
   (c) =>
   (c.onchange = () => {
     VIS[c.dataset.vis] = c.checked ? 1 : 0;
+    if (c.dataset.vis === "cadMarks") setCadMarks(c.checked);
     saveViewSettings();
     draw();
     if (c.dataset.vis === "background" && c.checked) paint();
@@ -1892,7 +1920,9 @@ $("#focusSelected").onclick = () => {
   const r = $("#stage").getBoundingClientRect(),
     p = M.nodes[sel.id] ?
     visualNode(sel) :
-    sel.pts[Math.floor(sel.pts.length / 2)];
+    sel.pts.length % 2 ?
+    sel.pts[(sel.pts.length - 1) / 2] :
+    [0, 1].map((k) => (sel.pts[sel.pts.length / 2 - 1][k] + sel.pts[sel.pts.length / 2][k]) / 2);
   view.z = Math.max(
     view.z,
     M.meta.coordinate_transform ? 12 / (M.meta.layout_base_font_px || 18) : 2,
@@ -1979,10 +2009,11 @@ function refreshFloorPicker() {
   if (M?.meta?.floor && RFProjectCatalog[M.meta.floor]) pick.value = M.meta.floor;
 }
 // CAD underlay (a multi-page PDF, one page per floor, as base64): built into the tool (cad-underlay*.js) or carried by a
-// project pack saved with 儲存全專案（含底圖） (user 2026-11-19: one tool, the drawings come with the project)
-async function loadCADUnderlay(u) {
+// project pack saved with 儲存全專案（含底圖） (user 2026-11-19: one tool, the drawings come with the project); pdfBytes: the
+// PDF itself, e.g. from the encrypted project of the public site (site-pack.js), not turned into base64 first
+async function loadCADUnderlay(u, pdfBytes) {
   window.RFCADUnderlay = u;
-  const raw = atob(u.base64), bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+  const bytes = pdfBytes ? new Uint8Array(pdfBytes) : Uint8Array.from(atob(u.base64), (c) => c.charCodeAt(0));
   BUNDLE_PDF_BYTES = bytes.slice();
   ACTIVE_PDF_BYTES = bytes.slice();
   CAD_BUNDLE_DOC = await pdfjsLib.getDocument({ data: bytes }).promise;

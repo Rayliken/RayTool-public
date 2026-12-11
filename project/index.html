@@ -47,6 +47,8 @@
       <button id="save">儲存樓層 JSON</button>
       <hr />
       <label class="file">開啟全專案（.raytool）…<input id="projectOpen" type="file" accept=".raytool" /></label>
+      <!-- the encrypted project next to the public tool (site-pack.js); hidden where there is none -->
+      <button id="siteOpen" hidden title="輸入專案密碼，下載這個網址上加密的專案（全部樓層和 CAD 底圖）">載入網上專案（密碼）…</button>
       <button id="projectSave">儲存全專案（.raytool）</button>
       <button id="projectSaveFull" title="連 CAD 底圖一起存（約 75 MB），在任何一份工具都能帶底圖打開">儲存全專案（含底圖）</button>
       <button id="resetLocal" title="清除瀏覽器裡的自動保存，重新載入 repo 的資料">放棄本機修改，改用 repo 最新資料</button>
@@ -61,6 +63,18 @@
   <button class="action export" id="exportCurrent">匯出 Layout PDF</button>
   <span id="projectState">載入中</span>
 </header>
+<!-- encrypted project of the public site: password box and "newer version" note (site-pack.js) -->
+<div id="sitePanel" class="sitePanel" hidden>
+  <form id="siteForm" class="siteBox" autocomplete="off">
+    <b>載入網上專案</b>
+    <p id="siteText"></p>
+    <input id="sitePw" type="password" placeholder="專案密碼" autocomplete="current-password" aria-label="專案密碼" />
+    <p id="siteMsg" class="siteMsg" role="status"></p>
+    <div class="siteBtns"><button type="submit" class="action" id="siteGo">載入</button><button type="button" class="btn" id="siteCancel">稍後</button></div>
+    <p class="hint">沒有密碼也可以用「檔案 › 開啟全專案」打開別人給你的 .raytool 檔。</p>
+  </form>
+</div>
+<div id="siteNote" class="siteNote" hidden><span id="siteNoteText"></span><button type="button" class="action" id="siteUpdate">更新</button><button type="button" class="btn" id="siteLater">稍後</button></div>
 <div id="rail">
   <section class="grp">
     <b>視圖</b>
@@ -107,6 +121,7 @@
       <label><input type="checkbox" data-vis="cabCOX12" checked />1/2" coax</label>
       <label><input type="checkbox" data-vis="cabCOX114" checked />1-1/4" coax</label>
       <label class="wide"><input type="checkbox" data-vis="rxWarnings" checked />低於 −85 dBm 標紅（RX 紅圈、TestPoint 紅框）</label>
+      <label class="wide" title="電纜名稱不在 CAD 圖上、CAD 重名等的黃色標記；所有樓層一起開／關"><input type="checkbox" data-vis="cadMarks" checked />CAD 錯誤標黃（電纜名不在 CAD 圖上、重名）<kbd>Y</kbd></label>
     </div>
     <p class="sub">標籤 <button class="tool mini" id="tLbl" aria-pressed="true" title="全部標籤開／關">全部<kbd>T</kbd></button></p>
     <div class="chk">
@@ -275,11 +290,11 @@
 <script src="rf-cross-floor.js"></script>
 <script src="rf-workspace.js"></script>
 <script src="rf-layout-edit.js"></script>
-<script src="rf-design-ui.js"></script><script src="oru-groups.js"></script><script src="evidence-audit.js"></script><script src="spatial-data.js"></script><script src="project-studio.js"></script><script src="line-navigation.js"></script><script src="review-register.js"></script><script src="oru-assets.js"></script><script src="testpoints.js"></script><script src="testpoint-edit.js"></script><script src="project-checks.js"></script>
+<script src="rf-design-ui.js"></script><script src="oru-groups.js"></script><script src="evidence-audit.js"></script><script src="spatial-data.js"></script><script src="project-studio.js"></script><script src="line-navigation.js"></script><script src="review-register.js"></script><script src="oru-assets.js"></script><script src="testpoints.js"></script><script src="testpoint-edit.js"></script><script src="project-checks.js"></script><script src="site-pack.js"></script>
 <script>
   setTool("select");
   initializeReviewCatalog()
-    .then(async () => {await ProjectStudio.restore();setWorkspace("layout");await ProjectChecks.openLink();})
+    .then(async () => {await ProjectStudio.restore();setWorkspace("layout");await ProjectChecks.openLink();window.RFSitePack?.start().catch(console.error);})
     .catch((error) => {
       msg("Drawing failed to load: " + error.message);
       clearTimeout(msgT);

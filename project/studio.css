@@ -730,3 +730,17 @@ details.grp.settings[open] > summary::before { content: "▾ "; }
 #nameRules .nameRule small { grid-column: 2; font-size: 10px; color: var(--dim); overflow-wrap: anywhere; }
 #nameRules .nameRule small b { color: inherit; font-weight: 600; }
 #nameRules .nameRule small em { color: #e0353d; font-style: normal; }
+
+/* encrypted project of the public site (site-pack.js): password box, "newer version" note */
+.sitePanel { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; background: #0009; padding: 16px; }
+.sitePanel[hidden], .siteNote[hidden] { display: none; }
+.siteBox { width: min(420px, 100%); background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; padding: 18px 20px; box-shadow: 0 12px 40px #000a; display: grid; gap: 10px; }
+.siteBox > b { font-size: 16px; }
+.siteBox p { margin: 0; color: var(--ink); line-height: 1.55; }
+.siteBox input[type="password"] { font: 15px/1.4 inherit; padding: 8px 10px; border-radius: 6px; border: 1px solid #44606f; background: var(--bg); color: var(--ink); width: 100%; }
+.siteBox .siteMsg { min-height: 1.4em; color: var(--amber); font-size: 13px; }
+.siteBox .siteBtns { display: flex; gap: 8px; }
+.siteBox .siteBtns button { flex: 1; margin: 0; }
+.siteBox .hint { color: var(--dim); font-size: 12px; }
+.siteNote { position: fixed; top: 62px; right: 16px; z-index: 150; display: flex; align-items: center; gap: 8px; max-width: calc(100vw - 32px); background: var(--panel2); border: 1px solid var(--amber); border-radius: 8px; padding: 8px 10px; font-size: 13px; box-shadow: 0 6px 20px #0008; }
+.siteNote button { margin: 0; width: auto; }

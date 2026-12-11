@@ -35,6 +35,7 @@ const toolLayerDefaults = {
   legend: 1,
   flagOrphan: 0,
   rxWarnings: 0,
+  cadMarks: 1,
 };
 function saveViewSettings() {
   M.meta.tool_settings = {
@@ -61,6 +62,7 @@ function restoreViewSettings() {
   UI.font = s.label_size ?? UI.font;
   UI.sym = s.symbol_size ?? UI.sym;
   Object.assign(VIS, toolLayerDefaults, s.layers || {});
+  if (CAD_MARKS_PREF !== null) VIS.cadMarks = CAD_MARKS_PREF;   // the 標黃 switch is for every floor (rf-editor.js)
   showLbl = s.labels !== false;
   for (const id of ["uiFont", "uiFontNumber", "topoFont"])
     if ($("#" + id)) $("#" + id).value = UI.font;
