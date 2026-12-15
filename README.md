@@ -26,7 +26,9 @@ Open `gps/` (this repository's GitHub Pages address + `/gps/`) on the phone. Typ
 owner) to load the project kept here, or load a `.raytool` project file, or tap 示範 for the demo. Tap 設定位置 and then
 where you stand, 開始定位, 校準方向 (tap a point straight ahead), and walk: the dot moves with your steps and the compass.
 Long-press the map to correct your position. Search for an antenna or TestPoint and tap 導航到這裏 for a walking route,
-across floors by stairs and lifts (at the stair or lift, tap 已到 + the floor). The project stays on the phone.
+across floors by stairs and lifts (at the stair or lift, tap 已到 + the floor). When a TestPoint is recorded, tap it and
+✓ 標記已記錄: it turns green with a tick, and the chips under the map count the floor (TP 已記錄 x/y). The project and the
+marks stay on the phone.
 
 ## Notes
 

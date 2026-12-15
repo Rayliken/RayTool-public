@@ -72,6 +72,9 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
 #card .btns { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 #card .btns button { flex: 1; min-width: 110px; border: 1px solid var(--line); background: #22384d; border-radius: 10px; padding: 9px 8px; font-weight: 600; }
 #card .btns button.primary { background: var(--accent2); border-color: var(--accent2); }
+/* TestPoint recorded on site */
+#card .btns button.ok { background: #1f7a4d; border-color: #1f7a4d; }
+.doneTag { color: #7fe0b4; font-weight: 700; }
 #card .guide { display: flex; align-items: center; gap: 12px; }
 #card .guide svg { width: 44px; height: 44px; flex: none; transition: transform 0.15s linear; }
 #card .guide b { font-size: 22px; }
@@ -120,6 +123,7 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
 #menu .btn { display: block; width: 100%; text-align: left; border: 1px solid var(--line); background: var(--card); border-radius: 10px;
   padding: 11px 12px; margin: 6px 0; font-weight: 600; text-decoration: none; color: var(--ink); }
 #menu .btn.danger { color: #ff9a9d; }
+#menu .btn:disabled { opacity: 0.45; }
 #menu label.row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 2px; border-bottom: 1px solid #1c2e40; }
 #menu label.row input[type="checkbox"] { width: 22px; height: 22px; accent-color: var(--accent); }
 #menu input[type="range"] { width: 100%; accent-color: var(--accent); }
@@ -217,6 +221,12 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
   <label class="row">名稱<input type="checkbox" data-layer="label" /></label>
   <label class="row">走過的路線<input type="checkbox" data-layer="trail" /></label>
 
+  <h4>TestPoint 記錄</h4>
+  <div class="note" id="doneNote">未開啟專案</div>
+  <button class="btn" id="doneClearFloor">清除這層的已記錄標記</button>
+  <button class="btn danger" id="doneClearAll">清除全部樓層的已記錄標記</button>
+  <div class="note">點地圖上的 TestPoint，按「✓ 標記已記錄」：它會變成綠色 ✓，地圖下面顯示這層的進度。標記只存在這部手機。</div>
+
   <h4>路線</h4>
   <label class="row">可以走深圳（SZ）區的樓梯和電梯<input type="checkbox" data-route="sz" /></label>
   <label class="row">只用電梯（不走樓梯）<input type="checkbox" data-route="noStairs" /></label>
@@ -244,6 +254,7 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
     <li>走偏了：<b>長按</b>地圖上你真正的位置；或點一支天線 › <b>我在這裏</b>。修正後會提示是否調整方向和步長。</li>
     <li>搜尋天線、TestPoint 名稱，按 <b>導航到這裏</b>：藍線是路線（包括樓梯和電梯），卡片列出每一步；箭嘴指向前面的路。</li>
     <li>到了樓梯或電梯，上／落到那層後按 <b>已到 Lx</b>，位置會放在那層的同一條樓梯或電梯。</li>
+    <li>記錄完一個 TestPoint：點它 › <b>✓ 標記已記錄</b>，它會變成綠色 ✓（導航到 TestPoint 時，到達的提示也可以直接標記）。按錯了可以「復原」或「取消已記錄」。</li>
   </ol>
   <div class="note">室內收不到衛星 GPS，位置是由步數和方向推算的：走得越遠誤差越大，看到明顯的位置就修正一次。搭電梯、扶手電梯時不會計步，到了另一層要選樓層並確認位置。</div>
 
@@ -277,7 +288,7 @@ svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-widt
 <input id="file" type="file" style="position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0" tabindex="-1" aria-hidden="true" />
 
 <script src="../vendor/pdf.min.js"></script>
-<script src="route.js?v=20261208c"></script>
-<script src="gps.js?v=20261208c"></script>
+<script src="route.js?v=20261215"></script>
+<script src="gps.js?v=20261215"></script>
 </body>
 </html>

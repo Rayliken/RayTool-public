@@ -15,11 +15,13 @@
    a route over the floor and through stairs and lifts (route.js), draws it, lists the steps, and at a stair or lift asks
    you to confirm the new floor (a browser cannot tell floors apart). Without walk data, a straight line as before.
    The project on the public site is encrypted (user: 加密，輸入密碼才載入; scripts/integration/gps-site-pack.cjs): the
-   page asks for the password once, downloads and decrypts it on the phone and keeps it there. */
+   page asks for the password once, downloads and decrypts it on the phone and keeps it there.
+   TestPoints recorded on site (user 2026-12-15: 標記哪個tp已經記錄過了): a TestPoint's card has 標記已記錄; marked ones are
+   drawn green with a tick and the chips under the map count this floor. Kept on this phone only, by floor and name. */
 (() => {
   "use strict";
   const $ = (s) => document.querySelector(s);
-  const VERSION = "2026-12-08c"; // shown in the menu (index.html loads gps.js?v= the same, so a phone fetches the new file)
+  const VERSION = "2026-12-15"; // shown in the menu (index.html loads gps.js?v= the same, so a phone fetches the new file)
   const D2R = Math.PI / 180;
   const norm360 = (a) => ((a % 360) + 360) % 360;
   const norm180 = (a) => { a = norm360(a); return a > 180 ? a - 360 : a; };
@@ -48,6 +50,32 @@
   CFG.route = Object.assign({ sz: false, noStairs: false, snap: true }, CFG.route);
   const saveCfg = () => store.set("cfg", CFG);
   const SENS = { low: 1.7, mid: 1.15, high: 0.75 }; // m/s² above the running mean that counts as a step
+
+  // ---------- TestPoints recorded on site (user 2026-12-15) ----------
+  // { floor: { TestPoint name: time marked } } for the open project (localStorage done.<project key>). By name, not by the
+  // place in the list, so the marks stay when a newer copy of the project is loaded.
+  let DONE = {};
+  const doneAt = (f, name) => DONE[f]?.[name] || 0;
+  function markTP(f, name, t) {
+    const fl = DONE[f] || (DONE[f] = {});
+    if (t) fl[name] = t; else delete fl[name];
+    if (!Object.keys(fl).length) delete DONE[f];
+    saveDone();
+  }
+  function saveDone() {
+    store.set("done." + S.key, DONE);
+    updateStat(); renderCard(); requestDraw();
+    if (!$("#menu").hidden) syncMenu();
+  }
+  // TestPoints on floor f (every floor without f) and how many of them are marked
+  function tpCount(f) {
+    let n = 0, done = 0;
+    const add = (fl, name) => { n++; if (doneAt(fl, name)) done++; };
+    if (f && f === S.floor && S.G) { for (const t of S.G.marks) if (t.kind === "tp") add(f, t.label); }
+    else for (const r of searchIndex()) if (r.kind === "tp" && (!f || r.f === f)) add(r.f, r.label);
+    return { n, done };
+  }
+  const fmtWhen = (t) => { const d = new Date(t), p = (x) => String(x).padStart(2, "0"); return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
 
   // ---------- state ----------
   const S = {
@@ -319,6 +347,8 @@
       walkToWorker();
       S.off = { compass: store.get("off2." + S.key, {}).compass ?? null, gyro: null };
       S.hereF = store.get("here." + S.key, null);
+      const dn = store.get("done." + S.key, {});
+      DONE = dn && typeof dn === "object" && !Array.isArray(dn) ? dn : {};
       SEN.hv = null;
       const bytes = p.pdf instanceof Uint8Array ? p.pdf : p.pdf ? new Uint8Array(p.pdf) : null;
       if (isPDF(bytes) && window.pdfjsLib) {
@@ -360,9 +390,10 @@
   function marksOf(m, T) {
     const d = m.meta?.test_points, out = [];
     if (!d || !T) return out;
-    (d.tps || []).forEach((tp, i) => { if (okPt(tp.mm)) { const [x, y] = T.w(tp.mm); out.push({ kind: "tp", id: "tp:" + i, label: tp.name || tp.tp || "TP", x, y, bands: tp.bands || {} }); } });
-    (d.stair_readings || []).forEach((sr, i) => { const p = okPt(sr.tip_mm) ? sr.tip_mm : sr.label_mm; if (okPt(p)) { const [x, y] = T.w(p); out.push({ kind: "stair", id: "sr:" + i, label: sr.stair_no || "Stair", x, y, bands: sr.bands || {}, text: sr.text || "" }); } });
-    (d.rooms || []).forEach((r, i) => { const p = okPt(r.tip_mm) ? r.tip_mm : r.label_mm; if (r.text && okPt(p)) { const [x, y] = T.w(p); out.push({ kind: "room", id: "room:" + i, label: r.text, x, y }); } });
+    // deleted ones are not shown (as rf-scene.js), nor counted as TestPoints still to record
+    (d.tps || []).forEach((tp, i) => { if (!tp.deleted && okPt(tp.mm)) { const [x, y] = T.w(tp.mm); out.push({ kind: "tp", id: "tp:" + i, label: tp.name || tp.tp || "TP", x, y, bands: tp.bands || {} }); } });
+    (d.stair_readings || []).forEach((sr, i) => { const p = okPt(sr.tip_mm) ? sr.tip_mm : sr.label_mm; if (!sr.deleted && okPt(p)) { const [x, y] = T.w(p); out.push({ kind: "stair", id: "sr:" + i, label: sr.stair_no || "Stair", x, y, bands: sr.bands || {}, text: sr.text || "" }); } });
+    (d.rooms || []).forEach((r, i) => { const p = okPt(r.tip_mm) ? r.tip_mm : r.label_mm; if (!r.deleted && r.text && okPt(p)) { const [x, y] = T.w(p); out.push({ kind: "room", id: "room:" + i, label: r.text, x, y }); } });
     return out;
   }
   function prepare(m) {
@@ -657,12 +688,17 @@
       ctx.beginPath(); ctx.arc(x, y, 2.6, 0, 2 * Math.PI); ctx.fillStyle = "#6b7280"; ctx.fill();
     }
   }
-  function pin(ctx, x, y, col) {
+  // a TestPoint pin; done (recorded on site): a white tick instead of the dot
+  function pin(ctx, x, y, col, done) {
     ctx.beginPath(); ctx.moveTo(x, y);
     ctx.bezierCurveTo(x - 7.5, y - 9, x - 7.5, y - 19, x, y - 19); ctx.bezierCurveTo(x + 7.5, y - 19, x + 7.5, y - 9, x, y);
-    ctx.fillStyle = col; ctx.fill(); ctx.lineWidth = 1.3; ctx.strokeStyle = "#5c4500"; ctx.stroke();
-    ctx.beginPath(); ctx.arc(x, y - 12.5, 2.6, 0, 2 * Math.PI); ctx.fillStyle = "#fff"; ctx.fill();
+    ctx.fillStyle = col; ctx.fill(); ctx.lineWidth = 1.3; ctx.strokeStyle = done ? "#14532d" : "#5c4500"; ctx.stroke();
+    if (done) {
+      ctx.beginPath(); ctx.moveTo(x - 3.4, y - 12.8); ctx.lineTo(x - 0.9, y - 10.2); ctx.lineTo(x + 3.6, y - 15.4);
+      ctx.lineWidth = 2.2; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#fff"; ctx.stroke();
+    } else { ctx.beginPath(); ctx.arc(x, y - 12.5, 2.6, 0, 2 * Math.PI); ctx.fillStyle = "#fff"; ctx.fill(); }
   }
+  const DONE_COL = "#16a34a";
   const widths = new Map();
   function placeLabels(ctx, list) {
     ctx.font = "650 12.5px system-ui, -apple-system, sans-serif"; ctx.textBaseline = "middle"; ctx.lineJoin = "round"; ctx.textAlign = "left";
@@ -746,11 +782,11 @@
       if (!L.tp || k < 0.6) continue;
       const [x, y] = toScreen(t.x, t.y);
       if (!inView(x, y)) continue;
-      // zoomed out: a dot (a hundred pins would hide the floor); closer in: the pin
-      const col = t.kind === "stair" ? "#22c55e" : "#f5c518";
-      if (k < 3) { ctx.beginPath(); ctx.arc(x, y, 3.2, 0, 2 * Math.PI); ctx.fillStyle = col; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = "#5c4500"; ctx.stroke(); }
-      else pin(ctx, x, y, col);
-      if (L.label && k >= 3) lab.push({ t: shortName(t.label), x, y: y - 12, c: "#6b21a8", p: 2 });
+      // zoomed out: a dot (a hundred pins would hide the floor); closer in: the pin. Recorded TestPoints: green with a tick
+      const done = t.kind === "tp" && !!doneAt(S.floor, t.label), col = t.kind === "stair" ? "#22c55e" : done ? DONE_COL : "#f5c518";
+      if (k < 3) { ctx.beginPath(); ctx.arc(x, y, 3.2, 0, 2 * Math.PI); ctx.fillStyle = col; ctx.fill(); ctx.lineWidth = 1; ctx.strokeStyle = done ? "#14532d" : "#5c4500"; ctx.stroke(); }
+      else pin(ctx, x, y, col, done);
+      if (L.label && k >= 3) lab.push({ t: shortName(t.label) + (done ? " ✓" : ""), x, y: y - 12, c: done ? "#15803d" : "#6b21a8", p: 2 });
     }
     // the stairs and lifts of the route on this floor
     if (RT) for (const L of RT.legs) {
@@ -1256,6 +1292,7 @@
     else if (!src) chips.push(S.manualHeading != null ? ["方向 手動", "ok"] : ["方向 等待感應器…", "warn"]);
     else chips.push(calibrated(src) ? [`方向 已校準（${src === "compass" ? "指南針" : "陀螺儀"}）`, "ok"] : ["方向 未校準", "warn"]);
     chips.push([`步數 ${S.steps} · ${fmtM(S.walked)}`, ""]);
+    if (S.G) { const c = tpCount(S.floor); if (c.n) chips.push([`TP 已記錄 ${c.done}/${c.n}`, c.done === c.n ? "ok" : ""]); }
     if (S.G && !S.G.mpu) chips.push(["這層沒有比例，不能按步數移動", "warn"]);
     $("#stat").innerHTML = chips.map(([t, c]) => `<span class="chip ${c}">${esc(t)}</span>`).join("");
   }
@@ -1284,11 +1321,12 @@
   function renderCard() {
     const el = $("#card"), it = S.sel, T = S.target;
     if (it) {
-      const { sub, rows } = itemText(it);
+      const { sub, rows } = itemText(it), tp = it.kind === "tp", at = tp ? doneAt(it.f, it.label) : 0;
       el.innerHTML = `<button class="x" data-act="close" aria-label="關閉">✕</button><h3>${esc(it.label || (it.kind === "edge" ? "電纜" : it.id))}</h3>
-        <div class="sub">${esc(sub)} · ${esc(it.f)}</div>
+        <div class="sub">${esc(sub)} · ${esc(it.f)}${at ? ` · <b class="doneTag">✓ 已記錄 ${esc(fmtWhen(at))}</b>` : ""}</div>
         ${rows.length ? `<div class="rows">${rows.map(([a, b]) => `<div><span>${esc(a)}</span><b>${esc(b)}</b></div>`).join("")}</div>` : ""}
         <div class="sub" id="gLine"></div>
+        ${tp ? `<div class="btns"><button data-act="done"${at ? "" : ' class="ok"'}>${at ? "取消已記錄" : "✓ 標記已記錄"}</button></div>` : ""}
         <div class="btns"><button data-act="here">我在這裏</button><button class="primary" data-act="go">導航到這裏</button></div>`;
     } else if (T) {
       const R = S.route, RN = R?.ok ? routeNow() : null, next = RN?.next;
@@ -1343,7 +1381,15 @@
         banner(`到了 ${next.name}：${next.type === "lift" ? "搭電梯" : "行樓梯"}${next.up ? "上" : "落"}到 ${next.to}，到了按「已到 ${next.to}」。`,
           [[`已到 ${next.to}`, () => takeTransfer()], ["稍後", () => banner(null)]]);
       }
-    } else if (RN.left < 2 && !S.arrived) { S.arrived = true; navigator.vibrate?.([80, 60, 80]); toast("已到達 " + shortName(S.target.label || "目標")); }
+    } else if (RN.left < 2 && !S.arrived) arrivedAt(S.target);
+  }
+  // at the target; a TestPoint not marked yet: the message offers 標記已記錄
+  function arrivedAt(t) {
+    S.arrived = true; navigator.vibrate?.([80, 60, 80]);
+    const name = shortName(t.label || "目標");
+    if (t.kind === "tp" && t.f && !doneAt(t.f, t.label))
+      toast("已到達 " + name, { label: "標記已記錄", fn: () => { markTP(t.f, t.label, Date.now()); toast(name + " 已記錄", { label: "復原", fn: () => markTP(t.f, t.label, 0) }, 5000); } }, 12000);
+    else toast("已到達 " + name);
   }
   function updateGuide() {
     const t = S.sel || S.target;
@@ -1359,7 +1405,7 @@
     if (dist) dist.textContent = dm != null ? fmtM(dm) : "–";
     if (dir) dir.textContent = (words ? "往" + words + " · " : "") + shortName(t.label || "目標");
     if (arrow) { arrow.style.opacity = 1; arrow.style.transform = `rotate(${brg + S.view.r / D2R}deg)`; }
-    if (S.target === t && dm != null && dm < 1.5 && !S.arrived) { S.arrived = true; navigator.vibrate?.([80, 60, 80]); toast("已到達 " + shortName(t.label || "目標")); }
+    if (S.target === t && dm != null && dm < 1.5 && !S.arrived) arrivedAt(t);
   }
   $("#card").addEventListener("click", async (e) => {
     const b = e.target.closest("[data-act]");
@@ -1381,6 +1427,13 @@
     else if (a === "transfer") { await takeTransfer(); return; }
     else if (a === "replan") { await startRoute(); return; }
     else if (a === "here" && it) { S.sel = null; setPosition(it.x, it.y, `位置已設在 ${shortName(it.label || "這裏")}`, true); }
+    else if (a === "done" && it?.kind === "tp") {
+      const was = doneAt(it.f, it.label), name = shortName(it.label);
+      markTP(it.f, it.label, was ? 0 : Date.now());
+      navigator.vibrate?.(was ? 20 : 40);
+      toast(was ? `${name} 已取消「已記錄」` : `${name} 已記錄`, { label: "復原", fn: () => markTP(it.f, it.label, was) }, 5000);
+      return;
+    }
     else if (a === "floor" && S.target) { await openFloor(S.target.f, true); }
     renderCard(); requestDraw();
   });
@@ -1475,7 +1528,7 @@
       .sort((a, b) => (a.f === S.floor ? 0 : 1) - (b.f === S.floor ? 0 : 1) || rank(a.f) - rank(b.f) || order[a.kind] - order[b.kind] || a.label.localeCompare(b.label))
       .slice(0, 40);
     box.innerHTML = S.results.length
-      ? S.results.map((r, i) => `<button data-i="${i}"><span>${esc(r.label)}</span><small>${esc(KIND[r.kind] || r.kind)} · ${esc(r.f)}</small></button>`).join("")
+      ? S.results.map((r, i) => `<button data-i="${i}"><span>${esc(r.label)}</span><small>${esc(KIND[r.kind] || r.kind)} · ${esc(r.f)}${r.kind === "tp" && doneAt(r.f, r.label) ? '<b class="doneTag"> · ✓ 已記錄</b>' : ""}</small></button>`).join("")
       : `<button disabled><span>找不到「${esc($("#q").value.trim())}」</span></button>`;
     box.hidden = false;
     layoutSheet();
@@ -1524,6 +1577,10 @@
     for (const b of document.querySelectorAll("[data-src]")) b.classList.toggle("on", b.dataset.src === CFG.source);
     const ver = $("#menuVer"); if (ver) ver.textContent = "版本 " + VERSION;
     $("#menuProj").textContent = S.pack ? `${S.pack.name} · ${Object.keys(S.pack.catalog).length} 層${S.cached ? " · 已存在這部手機" : ""}` : "未開啟專案";
+    const cf = S.pack && S.floor ? tpCount(S.floor) : null, ca = S.pack ? tpCount() : null;
+    $("#doneNote").textContent = ca ? `已記錄：${S.floor} ${cf.done} / ${cf.n} · 全部樓層 ${ca.done} / ${ca.n}` : "未開啟專案";
+    $("#doneClearFloor").textContent = `清除 ${S.floor || "這層"} 的已記錄標記`;
+    $("#doneClearFloor").disabled = !cf?.done; $("#doneClearAll").disabled = !ca?.done;
   }
   // what the sensors say, while the menu is open (to check the direction on the phone)
   let senT = 0;
@@ -1547,6 +1604,16 @@
   for (const b of document.querySelectorAll("[data-sens]")) b.onclick = () => { CFG.sens = b.dataset.sens; saveCfg(); syncMenu(); };
   for (const b of document.querySelectorAll("[data-src]")) b.onclick = () => { CFG.source = b.dataset.src; saveCfg(); syncMenu(); SEN.hv = null; headingChanged(); updateStat(); };
   $("#clearTrail").onclick = () => { S.trail = S.pos ? [[S.pos.x, S.pos.y]] : []; closeMenu(); requestDraw(); };
+  $("#doneClearFloor").onclick = () => {
+    const f = S.floor, c = tpCount(f);
+    if (!c.done || !confirm(`清除 ${f} 的 ${c.done} 個「已記錄」標記？`)) return;
+    delete DONE[f]; saveDone();
+  };
+  $("#doneClearAll").onclick = () => {
+    const c = tpCount();
+    if (!c.done || !confirm(`清除全部樓層的 ${c.done} 個「已記錄」標記？`)) return;
+    DONE = {}; saveDone();
+  };
   for (const c of document.querySelectorAll("[data-route]")) c.onchange = () => {
     CFG.route[c.dataset.route] = c.checked; saveCfg();
     if (S.target && c.dataset.route !== "snap") planRoute();
@@ -1555,9 +1622,9 @@
   for (const id of ["#openBtn", "#wOpen"]) $(id).onclick = () => $("#file").click();
   for (const id of ["#demoBtn", "#wDemo"]) $(id).onclick = () => openDemo();
   $("#forgetBtn").onclick = async () => {
-    if (!confirm("從這部手機移除已存的專案資料（樓層、底圖、位置和密碼）？")) return;
+    if (!confirm("從這部手機移除已存的專案資料（樓層、底圖、位置、TestPoint 已記錄標記和密碼）？")) return;
     try { await idbDel("pack"); } catch (e) {}
-    try { for (const k of Object.keys(localStorage)) if (/^raytool-gps\.((pos|floor|off2?|here)\.|sitepw$)/.test(k)) localStorage.removeItem(k); } catch (e) {}
+    try { for (const k of Object.keys(localStorage)) if (/^raytool-gps\.((pos|floor|off2?|here|done)\.|sitepw$)/.test(k)) localStorage.removeItem(k); } catch (e) {}
     location.reload();
   };
   // the project on the site (password)
@@ -1650,5 +1717,5 @@
     showWelcome(false);
     site.then(gotSite);
   })();
-  window.RayGPS = { S, CFG, SEN, toWorld, toScreen, forward, parsePack, onStep, setPosition, turn, openFloor, planRoute, routeNow, takeTransfer, requestDraw };
+  window.RayGPS = { S, CFG, SEN, toWorld, toScreen, forward, parsePack, onStep, setPosition, turn, openFloor, planRoute, routeNow, takeTransfer, requestDraw, doneAt, markTP, tpCount };
 })();

@@ -3,7 +3,7 @@
    Only the GPS page's own files and pdf.js are handled; every other request (the Layout tool) goes to the network as usual.
    The project data is not here: the page keeps it in IndexedDB (the encrypted copy on the site, ../../gps/, is outside this
    folder and goes to the network). */
-const CACHE = "raytool-gps-v3";
+const CACHE = "raytool-gps-v4";
 const CORE = ["./", "./index.html", "./gps.js", "./route.js", "./manifest.webmanifest", "./icon-192.png", "../vendor/pdf.min.js", "../vendor/pdf.worker.min.js"];
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(CORE)).then(() => self.skipWaiting()));
